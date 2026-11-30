@@ -12,6 +12,7 @@ const WHITELIST = new Set([
   'basedinfaith@mail.com',  // Sid Allen (added 2026-10-31)
   'support@faithshield.ai',  // Hunter Raines (added 2026-11-14)
   'seanhallavtech@gmail.com',  // Sean Hall — full house account (Michael's order, 2026-11-24)
+  'tracy@afpaconnect.com',  // Tracy Piedmont (AFPA) — whitelisted, loaded with house data for now (Michael's order, 2026-11-30)
 ]);
 
 function isWhitelisted(email) {
