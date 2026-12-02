@@ -270,6 +270,7 @@
     <button class="main-tab" data-tab="content">&#127916; Content Library</button>
     <button class="main-tab" data-tab="engagement">&#11088; Engagement</button>
     <button class="main-tab" data-tab="pr" id="tab-pr" style="display:none">&#128240; PR</button>
+    <button class="main-tab" data-tab="schools" id="tab-schools" style="display:none">&#127942; School Athletics</button>
     <button data-i18n="dash.tabs.ip_registry" class="main-tab" data-tab="ipregistry">&#128274; IP Registry</button>
     <button data-i18n="dash.tabs.billing" class="main-tab" data-tab="billing">&#128179; Billing</button>
   </nav>
@@ -788,6 +789,10 @@
   <div class="main-tab-panel" id="panel-pr" style="display:none">
     <div id="pr-panel"></div>
   </div><!-- /panel-pr -->
+
+  <div class="main-tab-panel" id="panel-schools" style="display:none">
+    <div id="schools-panel"></div>
+  </div><!-- /panel-schools -->
 
   <!-- ============ TAB: IP REGISTRY ============ -->
   <div class="main-tab-panel" id="panel-ipregistry" style="display:none">
@@ -2714,6 +2719,7 @@ document.querySelectorAll('.main-tab').forEach(function(b){
 <script src="/js/drips.js"></script>
 <script src="/js/engagement.js"></script>
 <script src="/js/pr.js"></script>
+<script src="/js/schools.js"></script>
 <script>
 // Auto-init tab modules when their panels are shown
 document.querySelectorAll('.main-tab').forEach(function(b){
@@ -2722,6 +2728,7 @@ document.querySelectorAll('.main-tab').forEach(function(b){
     if (tab === 'drips' && window.D2RMDrips) window.D2RMDrips.init('drips-app');
     if (tab === 'engagement' && window.EngagementUI) window.EngagementUI.init('engagement-panel');
     if (tab === 'pr' && window.PrUI) window.PrUI.init('pr-panel');
+    if (tab === 'schools' && window.SchoolAthleticsUI) window.SchoolAthleticsUI.init('schools-panel');
   });
 });
 // PR tab: private D2RM section, not part of MannaAi. The button stays
@@ -2730,6 +2737,13 @@ document.querySelectorAll('.main-tab').forEach(function(b){
 fetch('/api/pr/summary', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
   .then(function(r){ return r.json(); })
   .then(function(d){ if (d && d.ok) { var b = document.getElementById('tab-pr'); if (b) b.style.display = ''; } })
+  .catch(function(){});
+// School Athletics tab: house tenant only. The button stays hidden
+// unless the schools API answers for this account; every /api/schools
+// route is house-tenant gated server-side as well.
+fetch('/api/schools/summary', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+  .then(function(r){ return r.json(); })
+  .then(function(d){ if (d && d.ok) { var b = document.getElementById('tab-schools'); if (b) b.style.display = ''; } })
   .catch(function(){});
 </script>
 </body>

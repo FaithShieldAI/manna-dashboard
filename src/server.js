@@ -255,6 +255,7 @@ api.use('/scribe', require('./routes/scribe'));
 api.use('/videos', require('./routes/videos'));
 api.use('/admin', require('./routes/admin'));
 api.use('/pr', require('./routes/pr'));
+api.use('/schools', require('./routes/schools'));
 api.use('/growth', require('./routes/growth'));
 api.use('/facebook', require('./routes/facebook'));
 api.use('/social', require('./routes/socialConnect'));
