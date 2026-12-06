@@ -40,7 +40,7 @@ const FUNCTIONS = [
     purpose: 'The 5-step checklist that takes a new account from empty to working: connect socials, install templates, first lead search, first campaign.',
     steps: [
       'Hit "Start setup" to begin; every step is done on the Setup page, one at a time.',
-      'Connect your socials: add your Instagram, TikTok, or YouTube handle and hit "Connect".',
+      'Connect your socials: add your Instagram, TikTok, or YouTube handle and hit "Connect". You can connect more than one account on the same platform — a personal page and a ministry page, say; each one is added alongside the others, never replacing them, and each is tracked separately.',
       'Install starter templates: tick one (Welcome Email is a good first one) and hit "Install selected".',
       'Run your first lead search: type 2-3 keywords for your niche and hit "Run lead search".',
       'Set up your first campaign: give it a name, pick a provider, and hit "Create campaign". Nothing sends until you send it yourself.',
@@ -182,10 +182,11 @@ const FUNCTIONS = [
     name: 'Social',
     tab: 'social',
     where: 'in the Social tab',
-    purpose: 'Every connected social account and its followers in one view, and the place to link accounts so you can post and track from here.',
+    purpose: 'Every connected social account and its followers in one view, and the place to link accounts so you can post and track from here. You can connect several distinct accounts on the same platform — two Facebooks, two Instagrams — and each one is listed, posted from, and tracked on its own.',
     steps: [
       'Open the Social tab to see your Social Accounts and combined followers.',
       'Use Connect Accounts to link YouTube, Truth Social, and Rumble for posting and tracking.',
+      'To add another account on a platform you already connected, connect again with the other account: it is added alongside the first, never replacing it. Each account has its own Disconnect.',
       'Instagram, TikTok, and YouTube handles for tracking are added on the Setup page.',
     ],
     controls: ['Social Accounts', 'Connect Accounts', 'Combined followers'],

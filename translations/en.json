@@ -354,7 +354,7 @@
  "onboarding.step_welcome_guidance": "Take the quick tour below, then hit Continue.",
  "onboarding.step_socials_title": "Connect your socials",
  "onboarding.step_socials_desc": "Add your Instagram, TikTok, or YouTube so the dashboard tracks your audience.",
- "onboarding.step_socials_guidance": "Add your Instagram, TikTok, or YouTube handle on the Setup page — paste an API token too if you have one, or just the handle for now.",
+ "onboarding.step_socials_guidance": "Add your Instagram, TikTok, or YouTube handle on the Setup page — paste an API token too if you have one, or just the handle for now. You can add more than one account on the same platform; each one connects separately and none replaces another.",
  "onboarding.step_templates_title": "Install starter templates",
  "onboarding.step_templates_desc": "Drop in ready-made email and social templates you can customize.",
  "onboarding.step_templates_guidance": "Install a starter email template on the Setup page — you’ll have send-ready copy in one click.",

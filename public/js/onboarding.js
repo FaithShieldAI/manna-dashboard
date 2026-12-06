@@ -239,13 +239,17 @@
     var hubList = document.createElement('div');
     hub.appendChild(hubList);
 
-    function hubRow(p, acc) {
-      var rowEl = document.createElement('div');
-      rowEl.className = 'row';
-      var name = document.createElement('strong');
-      name.textContent = p.name;
-      rowEl.appendChild(name);
-      if (acc) {
+    function hubRow(p, accs) {
+      // Multi-account: every connected account on the platform gets its
+      // own row with its own disconnect, and the connect/register control
+      // stays available so another account can be added.
+      var wrap = document.createElement('div');
+      (accs || []).forEach(function (acc) {
+        var rowEl = document.createElement('div');
+        rowEl.className = 'row';
+        var name = document.createElement('strong');
+        name.textContent = p.name;
+        rowEl.appendChild(name);
         var st = document.createElement('span');
         st.textContent = MannaI18n.t('dash.js.onboarding.socialhub_connected', { handle: acc.handle });
         rowEl.appendChild(st);
@@ -254,10 +258,17 @@
         disc.textContent = MannaI18n.t('dash.js.onboarding.socialhub_disconnect');
         disc.addEventListener('click', function () {
           disc.disabled = true;
-          api('DELETE', '/api/social/accounts/' + encodeURIComponent(p.platform)).then(function () { loadHub(); refresh(false); });
+          api('DELETE', '/api/social/accounts/' + encodeURIComponent(p.platform) + '?handle=' + encodeURIComponent(acc.handle)).then(function () { loadHub(); refresh(false); });
         });
         rowEl.appendChild(disc);
-      } else if (p.platform === 'rumble') {
+        wrap.appendChild(rowEl);
+      });
+      var rowEl = document.createElement('div');
+      rowEl.className = 'row';
+      var name = document.createElement('strong');
+      name.textContent = p.name;
+      rowEl.appendChild(name);
+      if (p.platform === 'rumble') {
         var inp = document.createElement('input');
         inp.type = 'text'; inp.maxLength = 80;
         inp.placeholder = MannaI18n.t('dash.js.onboarding.socialhub_handle_ph');
@@ -291,7 +302,8 @@
         });
         rowEl.appendChild(conn);
       }
-      return rowEl;
+      wrap.appendChild(rowEl);
+      return wrap;
     }
 
     function loadHub() {
@@ -301,9 +313,11 @@
       ]).then(function (rs) {
         var platforms = (rs[0].json && rs[0].json.platforms) || [];
         var byPlat = {};
-        ((rs[1].json && rs[1].json.accounts) || []).forEach(function (a) { byPlat[a.platform] = a; });
+        ((rs[1].json && rs[1].json.accounts) || []).forEach(function (a) {
+          (byPlat[a.platform] = byPlat[a.platform] || []).push(a);
+        });
         hubList.innerHTML = '';
-        platforms.forEach(function (p) { hubList.appendChild(hubRow(p, byPlat[p.platform])); });
+        platforms.forEach(function (p) { hubList.appendChild(hubRow(p, byPlat[p.platform] || [])); });
       }).catch(function () {});
     }
     loadHub();
@@ -319,7 +333,7 @@
           x.textContent = '✕';
           x.title = MannaI18n.t('dash.js.onboarding.social_disconnect');
           x.addEventListener('click', function () {
-            api('DELETE', '/api/onboarding/socials/' + encodeURIComponent(s.platform)).then(function () { load(); refresh(false); });
+            api('DELETE', '/api/onboarding/socials/' + encodeURIComponent(s.platform) + '?handle=' + encodeURIComponent(s.handle)).then(function () { load(); refresh(false); });
           });
           pill.appendChild(x);
           list.appendChild(pill);

@@ -563,11 +563,15 @@ function forTenant(tenantId) {
     },
 
     // -- connected socials (onboarding; tokens stored encrypted) ----------
+    // Multi-account (migration 042): a tenant may hold several distinct
+    // accounts on the SAME platform. Rows are keyed by
+    // (tenant_id, platform, handle); handle matching is case-insensitive
+    // (column COLLATE NOCASE).
     upsertConnectedSocial({ platform, handle, accessTokenEnc, refreshTokenEnc, expiresAt }) {
       return db.prepare(`
         INSERT INTO connected_socials (tenant_id, platform, handle, access_token_enc, refresh_token_enc, expires_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (tenant_id, platform)
+        ON CONFLICT (tenant_id, platform, handle)
         DO UPDATE SET handle = excluded.handle,
                       access_token_enc = excluded.access_token_enc,
                       refresh_token_enc = excluded.refresh_token_enc,
@@ -579,20 +583,50 @@ function forTenant(tenantId) {
       return db.prepare(`
         SELECT platform, handle, expires_at, created_at,
                (access_token_enc IS NOT NULL) AS has_token
-        FROM connected_socials WHERE tenant_id = ? ORDER BY platform`).all(t)
+        FROM connected_socials WHERE tenant_id = ? ORDER BY platform, handle`).all(t)
         .map(r => ({ ...r, has_token: Boolean(r.has_token) }));
     },
-    deleteConnectedSocial(platform) {
+    /**
+     * Remove ONE connected account when `handle` is given. Without a
+     * handle, removes every row for the platform (legacy single-account
+     * semantics — callers that offer per-account removal pass the handle).
+     */
+    deleteConnectedSocial(platform, handle = null) {
+      if (handle !== null && handle !== undefined && String(handle) !== '') {
+        return db.prepare(
+          'DELETE FROM connected_socials WHERE tenant_id = ? AND platform = ? AND handle = ?'
+        ).run(t, platform, String(handle));
+      }
       return db.prepare(
         'DELETE FROM connected_socials WHERE tenant_id = ? AND platform = ?'
       ).run(t, platform);
     },
-    /** Internal: returns the row WITH token material for server-side decrypt. */
-    getConnectedSocial(platform) {
+    /**
+     * Internal: returns the row WITH token material for server-side
+     * decrypt. With a handle, that exact account; without one, the
+     * earliest-connected account on the platform (the default account
+     * for single-account callers like posting).
+     */
+    getConnectedSocial(platform, handle = null) {
+      if (handle !== null && handle !== undefined && String(handle) !== '') {
+        return db.prepare(
+          `SELECT platform, handle, access_token_enc, refresh_token_enc, expires_at, created_at
+           FROM connected_socials WHERE tenant_id = ? AND platform = ? AND handle = ?`
+        ).get(t, platform, String(handle)) || null;
+      }
       return db.prepare(
         `SELECT platform, handle, access_token_enc, refresh_token_enc, expires_at, created_at
-         FROM connected_socials WHERE tenant_id = ? AND platform = ?`
+         FROM connected_socials WHERE tenant_id = ? AND platform = ?
+         ORDER BY created_at ASC, handle ASC`
       ).get(t, platform) || null;
+    },
+    /** Internal: every account row on one platform, WITH token material. */
+    getConnectedSocials(platform) {
+      return db.prepare(
+        `SELECT platform, handle, access_token_enc, refresh_token_enc, expires_at, created_at
+         FROM connected_socials WHERE tenant_id = ? AND platform = ?
+         ORDER BY created_at ASC, handle ASC`
+      ).all(t, platform);
     },
     upsertSocialAccount({ platform, handle }) {
       return db.prepare(`

@@ -7,9 +7,13 @@
  *   GET    /api/social/connect/:platform    OAuth dialog URL (youtube, truth)
  *   GET    /api/social/callback/:platform   OAuth redirect target; stores tokens
  *   POST   /api/social/accounts             manual register (rumble handle)
- *   DELETE /api/social/accounts/:platform   disconnect
- *   POST   /api/social/post                 publish (youtube video, truth status)
+ *   DELETE /api/social/accounts/:platform   disconnect (one account: ?handle=..;
+ *                                           without a handle, the platform's
+ *                                           only account — 400 when several)
+ *   POST   /api/social/post                 publish (youtube video, truth status;
+ *                                           optional body.handle picks the account)
  *   POST   /api/social/track                refresh follower/post counts
+ *                                           (every connected account)
  *
  * All routes are tenant-scoped via req.tdb (requireAuth is applied where the
  * router is mounted in server.js). Access/refresh tokens are AES-256-GCM
@@ -33,13 +37,21 @@
  *   - Rumble: there is NO public posting API. Rumble is manual-register +
  *     stats tracking only; POST /post answers 400 manual_upload_only.
  *
- * Storage (db.js tenant methods, migration 004 + 020 for the platform list):
- *   listConnectedSocials()   — public-safe, no token material
- *   getConnectedSocial(p)    — row WITH token material (server-side only)
+ * Storage (db.js tenant methods, migration 004 + 020 for the platform list,
+ * 042 for multi-account):
+ *   listConnectedSocials()     — public-safe, no token material (all accounts)
+ *   getConnectedSocial(p, h?)  — row WITH token material (server-side only);
+ *                                no handle = earliest account on the platform
+ *   getConnectedSocials(p)     — every row on a platform, WITH token material
  *   upsertConnectedSocial({platform, handle, accessTokenEnc, refreshTokenEnc, expiresAt})
- *   deleteConnectedSocial(platform)
+ *   deleteConnectedSocial(platform, handle?)
  *   upsertSocialAccount({platform, handle}) / updateSocialStats({platform, handle, followers, posts})
  * If those methods are absent the storage-dependent endpoints answer 503.
+ *
+ * Multi-account (migration 042, Michael's order 2026-12-06): a tenant may
+ * connect several distinct accounts per platform. Connect/upsert keys on
+ * (platform, handle), so a second account ADDS a row and re-connecting the
+ * same account updates it in place.
  */
 const crypto = require('crypto');
 const https = require('https');
@@ -186,8 +198,9 @@ async function truthApp() {
 
 // --- storage guard --------------------------------------------------------------
 const STORE_METHODS = [
-  'listConnectedSocials', 'getConnectedSocial', 'upsertConnectedSocial',
-  'deleteConnectedSocial', 'upsertSocialAccount', 'updateSocialStats',
+  'listConnectedSocials', 'getConnectedSocial', 'getConnectedSocials',
+  'upsertConnectedSocial', 'deleteConnectedSocial', 'upsertSocialAccount',
+  'updateSocialStats',
 ];
 
 function socialStore(tdb) {
@@ -291,8 +304,13 @@ function providerError(res, e, platform) {
 }
 
 // --- token loading -------------------------------------------------------------------
-function loadToken(store, platform) {
-  const row = store.getConnectedSocial(platform);
+/**
+ * Load the stored token for one account. `handle` is optional: without it
+ * the platform's earliest-connected account is used (single-account
+ * behavior); with it, that exact account (multi-account callers).
+ */
+function loadToken(store, platform, handle = null) {
+  const row = store.getConnectedSocial(platform, handle);
   if (!row) return { error: 'not_connected', status: 404 };
   if (!row.access_token_enc) return { error: 'no_token_stored', status: 409 };
   let token;
@@ -306,8 +324,8 @@ function loadToken(store, platform) {
 }
 
 /** YouTube access token, refreshed (and re-persisted) when expired. */
-async function loadYouTubeToken(store) {
-  const loaded = loadToken(store, 'youtube');
+async function loadYouTubeToken(store, handle = null) {
+  const loaded = loadToken(store, 'youtube', handle);
   if (loaded.error) return loaded;
   const { row } = loaded;
   let { token } = loaded;
@@ -538,6 +556,25 @@ router.delete('/accounts/:platform', (req, res) => {
   const { platform } = req.params;
   if (!validPlatform(platform)) return res.status(404).json({ ok: false, error: 'unknown_platform' });
   try {
+    // Multi-account: ?handle= names the one account to disconnect. Without
+    // it, the platform must hold at most one account (disconnecting when
+    // nothing is connected stays an idempotent ok, as before).
+    const rawHandle = req.query && req.query.handle !== undefined ? String(req.query.handle) : '';
+    const handle = cleanHandle(rawHandle);
+    if (rawHandle && !handle) {
+      return res.status(400).json({ ok: false, error: 'invalid_handle' });
+    }
+    if (handle) {
+      store.deleteConnectedSocial(platform, handle);
+      return res.json({ ok: true });
+    }
+    const rows = store.listConnectedSocials().filter(r => r.platform === platform);
+    if (rows.length > 1) {
+      return res.status(400).json({
+        ok: false, error: 'handle_required',
+        accounts: rows.map(r => r.handle),
+      });
+    }
     store.deleteConnectedSocial(platform);
     res.json({ ok: true });
   } catch (e) {
@@ -558,7 +595,7 @@ async function postToYouTube(store, body) {
   if (!validHttpsUrl(body.video_url)) return { status: 400, payload: { ok: false, error: 'invalid_video_url' } };
   const privacy = ['public', 'unlisted', 'private'].includes(body.privacy_status) ? body.privacy_status : 'unlisted';
 
-  const loaded = await loadYouTubeToken(store);
+  const loaded = await loadYouTubeToken(store, body.handle ? cleanHandle(body.handle) : null);
   if (loaded.error) return { status: loaded.status, payload: { ok: false, error: loaded.error } };
 
   // Download the source video (https only), buffered up to the cap.
@@ -609,7 +646,7 @@ async function postToTruth(store, body) {
   if (text.length > TRUTH_MAX_CHARS) {
     return { status: 400, payload: { ok: false, error: 'text_too_long', limit: TRUTH_MAX_CHARS } };
   }
-  const loaded = loadToken(store, 'truth');
+  const loaded = loadToken(store, 'truth', body.handle ? cleanHandle(body.handle) : null);
   if (loaded.error) return { status: loaded.status, payload: { ok: false, error: loaded.error } };
 
   const mediaIds = [];
@@ -651,6 +688,13 @@ router.post('/post', async (req, res) => {
   const body = req.body || {};
   const { platform } = body;
   if (!validPlatform(platform)) return res.status(404).json({ ok: false, error: 'unknown_platform' });
+  // Optional account selector (multi-account): body.handle picks which of
+  // the platform's connected accounts publishes. Absent = the earliest.
+  let selHandle = null;
+  if (body.handle !== undefined && body.handle !== null && body.handle !== '') {
+    selHandle = cleanHandle(body.handle);
+    if (!selHandle) return res.status(400).json({ ok: false, error: 'invalid_handle' });
+  }
   if (platform === 'rumble') {
     return res.status(400).json({
       ok: false,
@@ -666,7 +710,7 @@ router.post('/post', async (req, res) => {
       // Fail-soft by contract — the post is already published.
       let handle = null;
       try {
-        const conn = store.getConnectedSocial(platform);
+        const conn = store.getConnectedSocial(platform, selHandle);
         if (conn) handle = conn.handle || null;
       } catch (e) { /* handle is decoration; never block on it */ }
       require('../lib/postingLog').recordPosting({
@@ -697,14 +741,14 @@ function parseCount(numStr, suffix) {
   return Math.round(n);
 }
 
-async function trackOne(store, platform) {
-  const row = store.getConnectedSocial(platform);
-  if (!row) return { platform, tracked: false, error: 'not_connected' };
-  const handle = row.handle;
+async function trackOne(store, platform, wantHandle = null) {
+  const row = store.getConnectedSocial(platform, wantHandle);
+  if (!row) return { platform, handle: wantHandle || undefined, tracked: false, error: 'not_connected' };
+  const handle = row.handle; // the resolved account every branch below acts on
   store.upsertSocialAccount({ platform, handle }); // ensure the stats row exists
 
   if (platform === 'youtube') {
-    const loaded = await loadYouTubeToken(store);
+    const loaded = await loadYouTubeToken(store, handle);
     if (loaded.error) return { platform, handle, tracked: false, error: loaded.error };
     const ch = await providerFetch(`${YOUTUBE_API}/channels`, {
       params: { part: 'statistics', mine: 'true' },
@@ -719,7 +763,7 @@ async function trackOne(store, platform) {
   }
 
   if (platform === 'truth') {
-    const loaded = loadToken(store, 'truth');
+    const loaded = loadToken(store, 'truth', handle);
     if (loaded.error) return { platform, handle, tracked: false, error: loaded.error };
     const me = await providerFetch(`${TRUTH_BASE}/api/v1/accounts/verify_credentials`, { token: loaded.token });
     if (!me) throw new ProviderError('truth_verify_failed', 502);
@@ -760,21 +804,37 @@ router.post('/track', async (req, res) => {
   const store = socialStore(req.tdb);
   if (!store) return res.status(503).json({ ok: false, error: 'social_storage_unavailable' });
   const body = req.body || {};
-  let platforms;
+  // Multi-account: the work list is ACCOUNTS, not platforms — every
+  // connected account gets tracked. body.platform narrows to one
+  // platform's accounts; body.handle narrows to a single account.
+  let targets; // [{ platform, handle }]
   if (body.platform !== undefined) {
     if (!validPlatform(body.platform)) return res.status(404).json({ ok: false, error: 'unknown_platform' });
-    platforms = [body.platform];
+    if (body.handle !== undefined && body.handle !== null && body.handle !== '') {
+      const h = cleanHandle(body.handle);
+      if (!h) return res.status(400).json({ ok: false, error: 'invalid_handle' });
+      const row = store.getConnectedSocial(body.platform, h);
+      targets = row ? [{ platform: body.platform, handle: row.handle }] : [];
+    } else {
+      targets = store.getConnectedSocials(body.platform)
+        .map(r => ({ platform: body.platform, handle: r.handle }));
+    }
+    if (!targets.length) {
+      return res.json({ ok: true, results: [{ platform: body.platform, tracked: false, error: 'not_connected' }] });
+    }
   } else {
-    platforms = [...PLATFORM_IDS].filter(p => store.getConnectedSocial(p));
+    targets = store.listConnectedSocials()
+      .filter(r => PLATFORM_IDS.has(r.platform))
+      .map(r => ({ platform: r.platform, handle: r.handle }));
   }
   const results = [];
-  for (const p of platforms) {
+  for (const tg of targets) {
     try {
-      results.push(await trackOne(store, p));
+      results.push(await trackOne(store, tg.platform, tg.handle));
     } catch (e) {
       // eslint-disable-next-line no-console
-      console.error(`[social] track failed platform=${p}: ${e.message}`);
-      results.push({ platform: p, tracked: false, error: e instanceof ProviderError ? 'provider_error' : 'server_error', detail: e.message });
+      console.error(`[social] track failed platform=${tg.platform} handle=${tg.handle}: ${e.message}`);
+      results.push({ platform: tg.platform, handle: tg.handle, tracked: false, error: e instanceof ProviderError ? 'provider_error' : 'server_error', detail: e.message });
     }
   }
   res.json({ ok: true, results });

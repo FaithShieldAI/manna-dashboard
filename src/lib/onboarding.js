@@ -28,7 +28,7 @@ const STEPS = [
     id: 'connect_socials',
     title: 'Connect your socials',
     description: 'Add your Instagram, TikTok, or YouTube so the dashboard tracks your audience.',
-    guidance: 'Add your Instagram, TikTok, or YouTube handle on the Setup page — paste an API token too if you have one, or just the handle for now.',
+    guidance: 'Add your Instagram, TikTok, or YouTube handle on the Setup page — paste an API token too if you have one, or just the handle for now. You can add more than one account on the same platform; each one connects separately and none replaces another.',
   },
   {
     id: 'starter_content',

@@ -9,7 +9,12 @@
  *
  *   GET    /api/onboarding/socials
  *   POST   /api/onboarding/socials        { platform, handle, access_token?, refresh_token?, expires_at? }
- *   DELETE /api/onboarding/socials/:platform
+ *   DELETE /api/onboarding/socials/:platform            (the platform's only account)
+ *   DELETE /api/onboarding/socials/:platform?handle=..  (one specific account)
+ *
+ * A tenant may connect several distinct accounts on the same platform
+ * (migration 042); the DELETE names the account by handle whenever the
+ * platform holds more than one.
  *
  *   GET  /api/onboarding/templates
  *   POST /api/onboarding/templates/install       { email?: [keys], social?: [keys] }
@@ -107,7 +112,7 @@ router.post('/socials', (req, res) => {
   req.tdb.upsertSocialAccount({ platform, handle: h });
 
   const socials = req.tdb.listConnectedSocials();
-  const mine = socials.find(s => s.platform === platform);
+  const mine = socials.find(s => s.platform === platform && s.handle === h);
   res.status(201).json({ ok: true, social: mine, onboarding: onboarding.getStatus(req.tdb) });
 });
 
@@ -116,7 +121,29 @@ router.delete('/socials/:platform', (req, res) => {
   if (!PLATFORMS.includes(platform)) {
     return res.status(400).json({ ok: false, error: 'invalid_platform', valid: PLATFORMS });
   }
-  const r = req.tdb.deleteConnectedSocial(platform);
+  // Multi-account: ?handle= names the one account to remove. Without it,
+  // the platform must hold exactly one account — anything else is
+  // ambiguous and the caller must say which account it means.
+  const rawHandle = req.query && req.query.handle !== undefined ? String(req.query.handle) : '';
+  const handle = rawHandle.trim().replace(/^@+/, '');
+  if (handle) {
+    const r = req.tdb.deleteConnectedSocial(platform, handle);
+    if (!r.changes) {
+      return res.status(404).json({ ok: false, error: 'social_not_found' });
+    }
+    return res.json({ ok: true, onboarding: onboarding.getStatus(req.tdb) });
+  }
+  const rows = req.tdb.listConnectedSocials().filter(s => s.platform === platform);
+  if (!rows.length) {
+    return res.status(404).json({ ok: false, error: 'social_not_found' });
+  }
+  if (rows.length > 1) {
+    return res.status(400).json({
+      ok: false, error: 'handle_required',
+      accounts: rows.map(s => s.handle),
+    });
+  }
+  const r = req.tdb.deleteConnectedSocial(platform, rows[0].handle);
   if (!r.changes) {
     return res.status(404).json({ ok: false, error: 'social_not_found' });
   }

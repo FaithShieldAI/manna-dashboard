@@ -2100,30 +2100,34 @@ function parseFunnelStages(text){
     Promise.all([ jget('/api/social/platforms'), jget('/api/social/accounts') ]).then(function(rs){
       var platforms = (rs[0] && rs[0].platforms) || [];
       var byPlat = {};
-      ((rs[1] && rs[1].accounts) || []).forEach(function(a){ byPlat[a.platform] = a; });
+      ((rs[1] && rs[1].accounts) || []).forEach(function(a){
+        (byPlat[a.platform] = byPlat[a.platform] || []).push(a);
+      });
       if (!platforms.length) { wrap.innerHTML = '<div class="empty">' + esc(T('dash.js.social.err_load')) + '</div>'; return; }
       wrap.innerHTML = '';
       platforms.forEach(function(p){
-        var acc = byPlat[p.platform];
+        var accs = byPlat[p.platform] || [];
         var card = document.createElement('div');
         card.className = 'stat-card';
-        var status = acc
-          ? '<span style="color:#7ee2a8">' + esc(T('dash.js.social.connected_as', { handle: acc.handle })) + '</span>'
+        // Multi-account: every connected account is listed with its own
+        // disconnect; the connect/register control stays available so
+        // another account on the same platform can be added.
+        var status = accs.length
+          ? accs.map(function(a){
+              return '<div style="display:flex;align-items:center;gap:8px;margin:.2rem 0">'
+                + '<span style="color:#7ee2a8">' + esc(T('dash.js.social.connected_as', { handle: a.handle })) + '</span>'
+                + '<button class="btn" data-act="disconnect" data-handle="' + esc(a.handle) + '">' + esc(T('dash.js.social.disconnect')) + '</button></div>';
+            }).join('')
           : '<span style="opacity:.65">' + esc(T('dash.js.social.not_connected')) + '</span>';
         var html = '<div class="stat-label">' + esc(p.name) + '</div>'
           + '<div style="margin:.45rem 0 .8rem;font-size:13px">' + status + '</div>';
         if (p.platform === 'rumble') {
           html += '<div style="font-size:12px;color:var(--gold);margin-bottom:.6rem">' + esc(T('dash.js.social.manual_upload')) + '</div>';
-          if (!acc) {
-            html += '<div style="display:flex;gap:6px"><input type="text" data-rumble-handle maxlength="80" placeholder="' + esc(T('dash.js.social.handle_ph')) + '" style="flex:1;min-width:0">'
-              + '<button class="btn gold" data-act="register">' + esc(T('dash.js.social.register')) + '</button></div>';
-          }
-        } else if (!acc) {
+          html += '<div style="display:flex;gap:6px"><input type="text" data-rumble-handle maxlength="80" placeholder="' + esc(T('dash.js.social.handle_ph')) + '" style="flex:1;min-width:0">'
+            + '<button class="btn gold" data-act="register">' + esc(T('dash.js.social.register')) + '</button></div>';
+        } else {
           html += '<button class="btn gold" data-act="connect">' + esc(T('dash.js.social.connect')) + '</button>'
             + '<div style="font-size:12px;opacity:.6;margin-top:.5rem">' + esc(T('dash.js.social.oauth_note')) + '</div>';
-        }
-        if (acc) {
-          html += '<button class="btn" data-act="disconnect">' + esc(T('dash.js.social.disconnect')) + '</button>';
         }
         html += '<div style="font-size:12px;color:#e27e7e;margin-top:.5rem" data-err></div>';
         card.innerHTML = html;
@@ -2150,14 +2154,15 @@ function parseFunnelStages(text){
             fail((j && (j.detail || j.error)) || T('dash.js.social.err_generic'));
           }).catch(function(){ regBtn.disabled = false; fail(); });
         });
-        var discBtn = card.querySelector('[data-act="disconnect"]');
-        if (discBtn) discBtn.addEventListener('click', function(){
-          discBtn.disabled = true;
-          fetch('/api/social/accounts/' + encodeURIComponent(p.platform), { method: 'DELETE', headers: apiH() })
-            .then(function(r){ return r.json(); }).then(function(j){
-              if (j && j.ok) { load(); return; }
-              discBtn.disabled = false; fail((j && j.error) || T('dash.js.social.err_generic'));
-            }).catch(function(){ discBtn.disabled = false; fail(); });
+        card.querySelectorAll('[data-act="disconnect"]').forEach(function(discBtn){
+          discBtn.addEventListener('click', function(){
+            discBtn.disabled = true;
+            fetch('/api/social/accounts/' + encodeURIComponent(p.platform) + '?handle=' + encodeURIComponent(discBtn.getAttribute('data-handle') || ''), { method: 'DELETE', headers: apiH() })
+              .then(function(r){ return r.json(); }).then(function(j){
+                if (j && j.ok) { load(); return; }
+                discBtn.disabled = false; fail((j && j.error) || T('dash.js.social.err_generic'));
+              }).catch(function(){ discBtn.disabled = false; fail(); });
+          });
         });
         wrap.appendChild(card);
       });
