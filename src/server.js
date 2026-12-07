@@ -11,6 +11,7 @@ require('dotenv').config();
 const express = require('express');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
+const compression = require('compression');
 
 const { migrate, db } = require('./db');
 const sessions = require('./lib/sessions');
@@ -27,6 +28,18 @@ app.set('trust proxy', 1); // correct req.ip behind one reverse proxy
 app.use(helmet({
   contentSecurityPolicy: false, // frontend served separately in Phase 2
   crossOriginEmbedderPolicy: false,
+}));
+// Gzip responses (2026-12-06, scribe-speed diagnosis fix 4): the 167 KB
+// dashboard page previously shipped uncompressed. Live streams are
+// excluded — the compressor must never buffer tokens that are supposed
+// to render the moment they are written: the assistant chat stream
+// (NDJSON) and the sites realtime stream (SSE, text/event-stream).
+app.use(compression({
+  filter: (req, res) => {
+    const ct = String(res.getHeader('Content-Type') || '');
+    if (ct.includes('application/x-ndjson') || ct.includes('text/event-stream')) return false;
+    return compression.filter(req, res);
+  },
 }));
 // Stripe webhook: needs the RAW body for signature verification, so it is
 // mounted before express.json(). No auth, no CSRF — the Stripe-Signature

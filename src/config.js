@@ -40,6 +40,24 @@ const config = {
   sparkApiKey: process.env.SPARK_API_KEY || null,
   sparkBaseUrl: process.env.SPARK_BASE_URL || 'https://api.meta.ai/v1',
   sparkModel: process.env.SPARK_MODEL || 'muse-spark-1.3',
+  // --- Scribe chat speed (2026-12-06, diagnosis: scribe-speed) ---
+  // The CHAT path gets its own model + timeout, separate from analyze:
+  // chat answers are short and grounded in a small context, so they go
+  // to a fast (non-reasoning) model on the same provider slot, while
+  // SPARK_MODEL (the reasoning model, grok-4.7 in production) stays
+  // reserved for the analysis path. SPARK_CHAT_MODEL unset -> the chat
+  // uses SPARK_MODEL, exactly as before this split existed; setting it
+  // on the server is the only step needed to light the fast model up.
+  sparkChatModel: process.env.SPARK_CHAT_MODEL || null,
+  // Chat's leash on the Spark slot: ~25s, then fast failover to the
+  // Muse fallback / insight engine. Chat must never wait out the
+  // shared 150s SPARK_TIMEOUT_MS (that cap stays for analyze, whose
+  // long structured calls legitimately need it). Overridable via
+  // SPARK_CHAT_TIMEOUT_MS (minimum 1000).
+  sparkChatTimeoutMs: (() => {
+    const n = parseInt(process.env.SPARK_CHAT_TIMEOUT_MS || '', 10);
+    return Number.isFinite(n) && n >= 1000 ? n : 25000;
+  })(),
   // --- Video generation (HeyGen API, pay-as-you-go) ---
   // HEYGEN_API_KEY is the ONLY required value. When it is unset the video
   // feature fails closed (503 heygen_not_configured) — no stub videos are

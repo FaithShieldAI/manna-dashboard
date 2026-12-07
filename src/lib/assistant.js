@@ -20,6 +20,14 @@
  *   - Otherwise the built-in insight engine answers from the data
  *     directly (trend math, funnel drop-off, goal progress, next actions).
  *     No key, no network, still genuinely useful.
+ *
+ * Chat speed (2026-12-06, scribe-speed diagnosis): the chat path runs
+ * on its own model + leash, separate from analyze — SPARK_CHAT_MODEL
+ * (fast, non-reasoning; falls back to SPARK_MODEL until set) and a
+ * ~25s timeout (config.sparkChatTimeoutMs) with fast failover to
+ * Claude/insights, never the shared 150s analyze cap. chatStream()
+ * delivers the Spark reply token by token; chat() remains the
+ * whole-answer shape for non-streaming callers.
  */
 
 const sparkClient = require('./sparkClient');
@@ -542,8 +550,13 @@ async function claudeReply(message, ctx, history = []) {
  * meaning. Any failure returns null and the caller falls back — a
  * failed model call must never become an invented answer.
  */
-async function sparkReply(message, ctx, history = [], client = sparkClient) {
-  if (!client || typeof client.isConfigured !== 'function' || !client.isConfigured()) return null;
+/** The model the CHAT path asks the Spark slot for (fast split, 2026-12-06). */
+function chatModel() {
+  return config.sparkChatModel || config.sparkModel;
+}
+
+/** Shared Spark prompt for the chat path (whole-answer and streaming). */
+function sparkPrompt(message, ctx, history = []) {
   const transcript = [];
   for (const h of (history || []).slice(-6)) {
     if (h && (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string') {
@@ -555,12 +568,23 @@ async function sparkReply(message, ctx, history = [], client = sparkClient) {
       : '')
     + 'Latest customer message: ' + String(message).slice(0, 2000)
     + '\n\nAnswer the latest message directly and plainly, grounded only in the CUSTOMER DATA in the system prompt. If the data does not cover the question, say so.';
+  return {
+    system: SYSTEM_PROMPT + '\n\nCUSTOMER DATA (JSON):\n' + JSON.stringify(ctx),
+    user,
+  };
+}
+
+async function sparkReply(message, ctx, history = [], client = sparkClient) {
+  if (!client || typeof client.isConfigured !== 'function' || !client.isConfigured()) return null;
+  const { system, user } = sparkPrompt(message, ctx, history);
   try {
     const text = await client.chatCompletion({
-      system: SYSTEM_PROMPT + '\n\nCUSTOMER DATA (JSON):\n' + JSON.stringify(ctx),
+      system,
       user,
       maxTokens: 700,
       temperature: 0.3,
+      model: chatModel(),
+      timeoutMs: config.sparkChatTimeoutMs,
     });
     const out = typeof text === 'string' ? text.trim() : '';
     return out || null;
@@ -569,42 +593,86 @@ async function sparkReply(message, ctx, history = [], client = sparkClient) {
   }
 }
 
-async function chat(message, tdb, history = [], client) {
-  const ctx = buildContext(tdb);
-  // How-it-works questions are answered from the Function Guide
-  // directly, before any model sees them (2026-11-22): live proof
-  // showed the model, told in ONBOARDING MODE that the current setup
-  // step is the whole answer, deflecting "how do drips work" to the
-  // setup step and calling the IP Registry missing from the data.
-  // The guide is grounded in the screens, so its answer is the same
-  // every time, on every provider. One exception, by design: while
-  // setup is incomplete, a question about a setup step's own topic
-  // stays with the walk-through/model, which answers it in sequence.
+/**
+ * Streaming twin of sparkReply: chunks are handed to emit({type:'delta'})
+ * as the model produces them. Contract mirrors sparkReply (full text or
+ * null), with one addition: if the stream dies AFTER some text was
+ * already shown, the partial answer is kept rather than swapping in a
+ * different provider's voice mid-reply; a failure with nothing shown
+ * returns null so the caller's fallback chain runs clean. Clients
+ * without chatCompletionStream get the whole answer as a single chunk.
+ */
+async function sparkReplyStream(message, ctx, history = [], client = sparkClient, emit) {
+  if (!client || typeof client.isConfigured !== 'function' || !client.isConfigured()) return null;
+  const { system, user } = sparkPrompt(message, ctx, history);
+  let streamed = '';
+  const onDelta = async (chunk) => {
+    streamed += chunk;
+    if (typeof emit === 'function') await emit({ type: 'delta', text: chunk });
+  };
+  try {
+    if (typeof client.chatCompletionStream === 'function') {
+      const text = await client.chatCompletionStream({
+        system, user, maxTokens: 700, temperature: 0.3,
+        model: chatModel(), timeoutMs: config.sparkChatTimeoutMs, onDelta,
+      });
+      const out = typeof text === 'string' ? text.trim() : '';
+      return out || null;
+    }
+    const text = await client.chatCompletion({
+      system, user, maxTokens: 700, temperature: 0.3,
+      model: chatModel(), timeoutMs: config.sparkChatTimeoutMs,
+    });
+    const out = typeof text === 'string' ? text.trim() : '';
+    if (out) await onDelta(out);
+    return out || null;
+  } catch (e) {
+    const partial = streamed.trim();
+    return partial || null;
+  }
+}
+
+/**
+ * The Function Guide fast path, shared by chat() and chatStream().
+ * Returns the guide answer or null when the message is not a guide
+ * question (or must stay with the setup walk-through / model).
+ *
+ * How-it-works questions are answered from the Function Guide
+ * directly, before any model sees them (2026-11-22): live proof
+ * showed the model, told in ONBOARDING MODE that the current setup
+ * step is the whole answer, deflecting "how do drips work" to the
+ * setup step and calling the IP Registry missing from the data.
+ * The guide is grounded in the screens, so its answer is the same
+ * every time, on every provider. One exception, by design: while
+ * setup is incomplete, a question about a setup step's own topic
+ * stays with the walk-through/model, which answers it in sequence.
+ */
+function guideAnswer(message, ctx) {
   const lower = String(message || '').toLowerCase();
   const guideHit = functionGuide.findGuide(message);
   const asksTour = /\b(tour|show me around|take me through|walk me through|every function|all the functions|everything in manna)\b/.test(lower);
-  if (guideHit || asksTour) {
-    const ob = ctx.onboarding;
-    const midSetup = !!(ob && !ob.is_complete);
-    const asksAll = /every function|all (the )?functions|everything in manna/.test(lower);
-    // Setup-step topics mirror the walk-through's own matchers: a
-    // step's subject, with the lead step needing a doing verb, so a
-    // question about Warm Leads (no setup step covers it) is not
-    // captured just for containing the word "lead". A bare "take me
-    // through it" mid-setup still starts the setup walk.
-    const setupTopic = /campaign|template|social|instagram|tiktok|youtube|welcome/.test(lower)
-      || (/lead/.test(lower) && /search|find|collect|run|get/.test(lower))
-      || /^(walk me through|take me through)( it| this)?[.! ]*$/.test(lower.trim());
-    if (asksAll) return { reply: functionGuide.tourText(), provider: 'guide', model: null };
-    if (!midSetup || !setupTopic) {
-      if (guideHit) return { reply: functionGuide.guideText(guideHit), provider: 'guide', model: null };
-      if (asksTour) return { reply: functionGuide.tourText(), provider: 'guide', model: null };
-    }
+  if (!(guideHit || asksTour)) return null;
+  const ob = ctx.onboarding;
+  const midSetup = !!(ob && !ob.is_complete);
+  const asksAll = /every function|all (the )?functions|everything in manna/.test(lower);
+  // Setup-step topics mirror the walk-through's own matchers: a
+  // step's subject, with the lead step needing a doing verb, so a
+  // question about Warm Leads (no setup step covers it) is not
+  // captured just for containing the word "lead". A bare "take me
+  // through it" mid-setup still starts the setup walk.
+  const setupTopic = /campaign|template|social|instagram|tiktok|youtube|welcome/.test(lower)
+    || (/lead/.test(lower) && /search|find|collect|run|get/.test(lower))
+    || /^(walk me through|take me through)( it| this)?[.! ]*$/.test(lower.trim());
+  if (asksAll) return { reply: functionGuide.tourText(), provider: 'guide', model: null };
+  if (!midSetup || !setupTopic) {
+    if (guideHit) return { reply: functionGuide.guideText(guideHit), provider: 'guide', model: null };
+    if (asksTour) return { reply: functionGuide.tourText(), provider: 'guide', model: null };
   }
-  const spark = await sparkReply(message, ctx, history, client);
-  if (spark) {
-    return { reply: spark, provider: 'spark', model: config.sparkModel };
-  }
+  return null;
+}
+
+/** The fallback chain after the Spark slot: Muse, then insights. */
+async function fallbackReply(message, ctx, history) {
   const provider = process.env.ANTHROPIC_API_KEY ? 'Muse' : 'insights';
   let reply = null;
   if (provider === 'Muse') {
@@ -617,12 +685,56 @@ async function chat(message, tdb, history = [], client) {
   return { reply, provider: 'Muse', model: MODEL };
 }
 
+async function chat(message, tdb, history = [], client) {
+  const ctx = buildContext(tdb);
+  const guided = guideAnswer(message, ctx);
+  if (guided) return guided;
+  const spark = await sparkReply(message, ctx, history, client);
+  if (spark) {
+    return { reply: spark, provider: 'spark', model: chatModel() };
+  }
+  return fallbackReply(message, ctx, history);
+}
+
+/**
+ * Streaming chat. Same answers and provider order as chat(), but the
+ * reply reaches the caller through emit() events as it is produced:
+ *   { type: 'delta', text }            — zero or more, in order
+ *   { type: 'done', ok, reply, provider, model } — exactly one, last
+ * Guide answers are local and instant: they arrive as a single delta.
+ * The Claude/insights fallbacks are whole-answer engines, so they too
+ * arrive as a single delta; only the Spark slot streams token by token.
+ * The done event always carries the full reply plus the provider/model
+ * reporting, so consumers reconcile from it. Returns the same
+ * { reply, provider, model } shape as chat().
+ */
+async function chatStream(message, tdb, history = [], client, emit) {
+  const ctx = buildContext(tdb);
+  const send = async (evt) => { if (typeof emit === 'function') await emit(evt); };
+  const guided = guideAnswer(message, ctx);
+  if (guided) {
+    await send({ type: 'delta', text: guided.reply });
+    await send({ type: 'done', ok: true, reply: guided.reply, provider: guided.provider, model: guided.model });
+    return guided;
+  }
+  const spark = await sparkReplyStream(message, ctx, history, client, send);
+  if (spark) {
+    const result = { reply: spark, provider: 'spark', model: chatModel() };
+    await send({ type: 'done', ok: true, reply: result.reply, provider: result.provider, model: result.model });
+    return result;
+  }
+  const result = await fallbackReply(message, ctx, history);
+  await send({ type: 'delta', text: result.reply });
+  await send({ type: 'done', ok: true, reply: result.reply, provider: result.provider, model: result.model });
+  return result;
+}
+
 function status() {
   if (sparkClient.isConfigured()) {
     return {
       ok: true,
       provider: 'spark',
-      model: config.sparkModel,
+      model: chatModel(),
       note: 'Replies synthesized by the house model (Spark slot), grounded in your dashboard data.',
     };
   }
@@ -636,4 +748,4 @@ function status() {
   };
 }
 
-module.exports = { buildContext, insightReply, chat, status, SYSTEM_PROMPT, sparkReply };
+module.exports = { buildContext, insightReply, chat, chatStream, status, SYSTEM_PROMPT, sparkReply, sparkReplyStream, guideAnswer, chatModel };
