@@ -125,9 +125,9 @@ before(async () => {
 });
 after(async () => { server.close(); });
 
-test('migration 043 tables exist and version is 43', () => {
+test('migration 043 tables exist and version is at least 43', () => {
   const v = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-  assert.equal(v, 43);
+  assert.ok(v >= 43, `migration version ${v}`);
   for (const t of ['agent_runs', 'morning_reads', 'agent_decisions']) {
     const row = db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
@@ -185,9 +185,9 @@ test('compile: counts match source, bots and walk tenants excluded', async () =>
   assert.equal(nm.email.windows['24h'].sent, 10);
   assert.equal(nm.email.windows['24h'].replies, 2);
 
-  // Health inside the compile: all four agents reporting, version 43.
+  // Health inside the compile: all four agents reporting, version >= 43.
   assert.equal(r.json.health.db_ok, true);
-  assert.equal(r.json.health.migration_version, 43);
+  assert.ok(r.json.health.migration_version >= 43);
   assert.deepEqual(r.json.health.silent_agents, []);
   assert.equal(r.json.health.backup.known, false, 'no backup beside the test DB reads unknown, not a fake age');
   const warmTab = r.json.health.completeness.find(c => c.table === 'warm_leads');

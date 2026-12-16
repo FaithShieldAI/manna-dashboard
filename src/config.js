@@ -73,6 +73,20 @@ const config = {
   awsAccessKeyId: process.env.AWS_ACCESS_KEY_ID || null,
   awsSecretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || null,
   sesFromEmail: process.env.SES_FROM_EMAIL || null,
+  // --- SES wire hardening (2026-12-15, migration 045) ---
+  // Configuration set attached to every wire send; it is what routes
+  // bounce/complaint/delivery events to the SNS topic. Unset = sends go
+  // without it (no event stream), so set it before the sender worker is
+  // switched on. Setup steps: docs/SES-WIRE-SETUP.md.
+  sesConfigurationSet: process.env.SES_CONFIGURATION_SET || null,
+  // The one SNS topic ARN allowed to post bounce/complaint events to
+  // /api/webhooks/ses-sns. The webhook fails closed (503) until this is
+  // set: a valid SNS signature alone only proves "some AWS account",
+  // the pinned topic proves "ours".
+  sesSnsTopicArn: process.env.SES_SNS_TOPIC_ARN || null,
+  // Sender worker gate: OFF unless SES_SENDER=1 on the host. Deploying
+  // the code sends nothing; flipping this is Michael's go.
+  sesSenderEnabled: process.env.SES_SENDER === '1',
 };
 
 config.sesConfigured = Boolean(

@@ -34,6 +34,7 @@
 const fs = require('fs');
 const path = require('path');
 const { BOT_RE } = require('../../middleware/visitTracking');
+const neonPipe = require('./neonPipe');
 
 const HOUSE_TENANT_ID = 1;
 const AGENTS = ['morning_numbers', 'health', 'lookers', 'project_manager'];
@@ -648,10 +649,19 @@ function compileMorningRead(db, opts) {
     () => (feeds.abAffiliates || abAffiliatesSection)(db, now));
   const email = runSection('email', 'email snapshot',
     () => (feeds.email || emailSnapshotSection)(db, tenantId, now));
-  const numbersDown = [signups, warm, ab, email].filter(s => s.down);
+  // FaithShield users from the Neon pipe snapshot (follow-up chain
+  // Step 1). Synchronous snapshot read only; the worker refreshes the
+  // snapshot over the network before compiling. Not configured is a
+  // plain available:false line, not a feed failure, so it never marks
+  // Morning Numbers feed_down and never alarms before the credential
+  // exists. A configured pipe whose refresh failed does.
+  const faithshield = runSection('faithshield_users', 'FaithShield users',
+    () => (feeds.faithshieldUsers || neonPipe.faithshieldUsersSection)(db, now, o.env));
+  const numbersDown = [signups, warm, ab, email, faithshield]
+    .filter(s => s.down || (s.section && s.section.feed_down));
   recordRun(db, 'morning_numbers', numbersDown.length ? 'feed_down' : 'ok',
     numbersStart, new Date(),
-    { down: numbersDown.map(s => s.error) });
+    { down: numbersDown.map(s => s.error || (s.section && s.section.line) || 'feed down') });
 
   // Lookers summary.
   const lookersStart = new Date();
@@ -691,6 +701,7 @@ function compileMorningRead(db, opts) {
 
   const nightMovement = {
     signups: signups.section,
+    faithshield_users: faithshield.section,
     lookers: lookers.section,
     warm_leads: warm.section,
     ab_affiliates: ab.section,
@@ -710,10 +721,17 @@ function compileMorningRead(db, opts) {
   }
   if (warm.section.available === false || warm.section.stale) feedDownLines.push(warm.section.line);
   if (email.section.available === false || email.section.stale) feedDownLines.push(email.section.line);
+  // Neon stale is named; not-configured is not a failure and stays a
+  // plain line in the read only (it must not alarm before the
+  // credential exists). Feed-down already landed via the loop above.
+  if (faithshield.section.available && faithshield.section.stale
+      && !faithshield.section.feed_down) {
+    feedDownLines.push(faithshield.section.line);
+  }
 
   const lines = [];
   lines.push(`Morning read for ${readDate}, compiled ${iso(now)}.`);
-  for (const s of [signups.section, lookers.section, warm.section, ab.section, email.section]) {
+  for (const s of [signups.section, faithshield.section, lookers.section, warm.section, ab.section, email.section]) {
     if (s.line) lines.push(s.line);
   }
   if (health.section.lines) lines.push(...health.section.lines);

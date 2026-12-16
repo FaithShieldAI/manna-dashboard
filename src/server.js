@@ -87,6 +87,13 @@ app.use((req, res, next) => {
 // the authenticated /api router: the X-Webhook-Secret header IS the auth.
 // See src/routes/influencerWebhook.js.
 app.post('/api/webhooks/influencer-provision', require('./routes/influencerWebhook'));
+// SES bounce/complaint webhook (SNS -> dead list). SNS posts text/plain
+// JSON; the SNS signature + pinned topic ARN are the auth, and the route
+// fails closed until SES_SNS_TOPIC_ARN is set. See src/routes/sesWebhook.js
+// and docs/SES-WIRE-SETUP.md.
+app.post('/api/webhooks/ses-sns',
+  express.text({ type: '*/*', limit: '256kb' }),
+  require('./routes/sesWebhook'));
 app.use(cookieParser());
 
 // Minimal request log (method, path, status, ms) — no bodies, no cookies.
@@ -447,6 +454,22 @@ try {
 } catch (e) {
   // eslint-disable-next-line no-console
   console.error('[agents] Agent Team worker failed to start:', e.message);
+}
+
+// SES sender worker (2026-12-15): drains the approved-mail outbox
+// (migration 045). Gated OFF unless SES_SENDER=1 is set on the host, so
+// deploying this code sends nothing. Guarded like the agent worker: a
+// failure logs and never blocks boot.
+try {
+  const { startSesSenderWorker } = require('./workers/sesSenderWorker');
+  const sesWorker = startSesSenderWorker();
+  if (sesWorker) {
+    // eslint-disable-next-line no-console
+    console.log('[ses-sender] SES sender worker on (SES_SENDER=1)');
+  }
+} catch (e) {
+  // eslint-disable-next-line no-console
+  console.error('[ses-sender] SES sender worker failed to start:', e.message);
 }
 
 if (require.main === module) {

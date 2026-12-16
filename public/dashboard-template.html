@@ -271,6 +271,7 @@
     <button class="main-tab" data-tab="engagement">&#11088; Engagement</button>
     <button class="main-tab" data-tab="pr" id="tab-pr" style="display:none">&#128240; PR</button>
     <button class="main-tab" data-tab="schools" id="tab-schools" style="display:none">&#127942; School Athletics</button>
+    <button class="main-tab" data-tab="faithshield-users" id="tab-faithshield-users" style="display:none">&#128229; FaithShield Users</button>
     <button data-i18n="dash.tabs.ip_registry" class="main-tab" data-tab="ipregistry">&#128274; IP Registry</button>
     <button data-i18n="dash.tabs.billing" class="main-tab" data-tab="billing">&#128179; Billing</button>
   </nav>
@@ -793,6 +794,10 @@
   <div class="main-tab-panel" id="panel-schools" style="display:none">
     <div id="schools-panel"></div>
   </div><!-- /panel-schools -->
+
+  <div class="main-tab-panel" id="panel-faithshield-users" style="display:none">
+    <div id="faithshield-users-panel"></div>
+  </div><!-- /panel-faithshield-users -->
 
   <!-- ============ TAB: IP REGISTRY ============ -->
   <div class="main-tab-panel" id="panel-ipregistry" style="display:none">
@@ -2785,6 +2790,7 @@ document.querySelectorAll('.main-tab').forEach(function(b){
 <script src="/js/engagement.js"></script>
 <script src="/js/pr.js"></script>
 <script src="/js/schools.js"></script>
+<script src="/js/faithshield-users.js"></script>
 <script>
 // Auto-init tab modules when their panels are shown
 document.querySelectorAll('.main-tab').forEach(function(b){
@@ -2794,6 +2800,7 @@ document.querySelectorAll('.main-tab').forEach(function(b){
     if (tab === 'engagement' && window.EngagementUI) window.EngagementUI.init('engagement-panel');
     if (tab === 'pr' && window.PrUI) window.PrUI.init('pr-panel');
     if (tab === 'schools' && window.SchoolAthleticsUI) window.SchoolAthleticsUI.init('schools-panel');
+    if (tab === 'faithshield-users' && window.FaithShieldUsersUI) window.FaithShieldUsersUI.init('faithshield-users-panel');
   });
 });
 // PR tab: private D2RM section, not part of MannaAi. The button stays
@@ -2809,6 +2816,20 @@ fetch('/api/pr/summary', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, cr
 fetch('/api/schools/summary', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
   .then(function(r){ return r.json(); })
   .then(function(d){ if (d && d.ok) { var b = document.getElementById('tab-schools'); if (b) b.style.display = ''; } })
+  .catch(function(){});
+// FaithShield Users tab (Download Emails): house tenant owner/admin
+// only. The button stays hidden unless the probe reaches the gated
+// endpoint as house admin: 200 (live), 503 (Neon not configured yet,
+// tab shows plain unknown) or 502 (feed down, tab says so plainly).
+// Non-house tenants and house viewers get 403 and never see the tab;
+// the route is house + admin gated server-side besides.
+fetch('/api/agents/faithshield-users?probe=1', { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+  .then(function(r){
+    if (r.status === 200 || r.status === 503 || r.status === 502) {
+      var b = document.getElementById('tab-faithshield-users');
+      if (b) b.style.display = '';
+    }
+  })
   .catch(function(){});
 </script>
 </body>

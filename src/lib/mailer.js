@@ -178,15 +178,32 @@ function recordOutbox({ id, to, subject, text, html, stubbed }) {
   return msg;
 }
 
-async function sendViaSes({ to, subject, text, html, campaign, templateKey, from, replyTo }) {
+/** SES message tags: campaign/template ride on the send so bounce and
+ *  complaint events come back attributable. SES tag names/values allow
+ *  only [A-Za-z0-9_-]; anything else is folded to '-'. */
+function sesTags(campaign, templateKey) {
+  const clean = v => String(v).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 256);
+  const tags = [];
+  if (campaign) tags.push({ Name: 'campaign', Value: clean(campaign) });
+  if (templateKey) tags.push({ Name: 'template', Value: clean(templateKey) });
+  return tags;
+}
+
+async function sendViaSes({ to, subject, text, html, campaign, templateKey, from, replyTo, configurationSet }) {
   // Auto-UTM: every SES email leaves tagged — purely additive, never breaks
   // existing links. tagUtm() is idempotent, so no double-tagging on retries.
   const taggedHtml = tagUtm(html, campaign, templateKey);
   const { SendEmailCommand } = require('@aws-sdk/client-ses');
+  const tags = sesTags(campaign, templateKey);
   const cmd = new SendEmailCommand({
     Source: from || config.sesFromEmail,
     Destination: { ToAddresses: [to] },
     ...(replyTo ? { ReplyToAddresses: [replyTo] } : {}),
+    // Configuration set routes bounce/complaint/delivery events to SNS
+    // (docs/SES-WIRE-SETUP.md). Explicit opt wins; config is the default.
+    ...((configurationSet || config.sesConfigurationSet)
+      ? { ConfigurationSetName: configurationSet || config.sesConfigurationSet } : {}),
+    ...(tags.length ? { Tags: tags } : {}),
     Message: {
       Subject: { Data: subject, Charset: 'UTF-8' },
       Body: {
@@ -216,7 +233,7 @@ function sendViaStub({ to, subject, text, html, campaign, templateKey }) {
   return { ok: true, stubbed: true, id: msg.id };
 }
 
-async function sendMail({ to, subject, text, html, campaign, templateKey, from, replyTo }) {
+async function sendMail({ to, subject, text, html, campaign, templateKey, from, replyTo, configurationSet }) {
   if (!to || !subject) throw new Error('sendMail: to and subject are required');
   // UTM tagging applies to every provider branch below (SES, stub):
   // each branch tags its own HTML copy via tagUtm() before sending, so no
@@ -225,7 +242,7 @@ async function sendMail({ to, subject, text, html, campaign, templateKey, from, 
   // 1) SES when configured — SES is Manna's only real mail provider.
   if (isSesConfigured()) {
     try {
-      return await sendViaSes({ to, subject, text, html, campaign, templateKey, from, replyTo });
+      return await sendViaSes({ to, subject, text, html, campaign, templateKey, from, replyTo, configurationSet });
     } catch (e) {
       // Loud failure: a failed SES send is never reported as a real send —
       // it falls to the stub below with stubbed=true clearly reported.

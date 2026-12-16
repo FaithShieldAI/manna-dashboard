@@ -14,17 +14,38 @@
  *                                    has not, so first read is true)
  *   GET   /api/agents/health-lines   live health lines, computed now
  *   POST  /api/agents/compile        manual compile, for proof
+ *   POST  /api/agents/neon-refresh   refresh the FaithShield user
+ *                                    counts snapshot from Neon now
+ *                                    (counts only, house owner/admin)
  *   GET   /api/agents/decisions      decision list (open first)
  *   POST  /api/agents/decisions      add a decision { title, detail }
  *   PATCH /api/agents/decisions/:id  { status: 'done' | 'open' }
+ *   GET   /api/agents/ses-queue      SES wire queue counts (migration 045)
+ *   GET   /api/agents/ses-dead-list  dead-list counts by reason
+ *   GET   /api/agents/faithshield-users
+ *                                    FaithShield Users (Download Emails)
+ *                                    tab: live Neon user rows (name,
+ *                                    effective email, signup, talked,
+ *                                    entitlement, direct-emailable)
+ *                                    joined with SES follow-up state.
+ *                                    ?q=&limit=&offset=, ?probe=1 for
+ *                                    the tab-visibility probe (counts
+ *                                    only, no rows). No export route:
+ *                                    the list stays on this gated tab.
  *
  * Nothing here sends, publishes, deletes or changes a setting. The only
- * writes are the agent tables (migration 043).
+ * writes are the agent tables (migration 043). The SES routes are
+ * counts only: no addresses, no bodies, ever. The faithshield-users
+ * route is the one place names/emails are returned, to the house
+ * owner/admin only, no-store, and nothing about the rows or the search
+ * term is ever logged.
  */
 
 const express = require('express');
 const { db } = require('../db');
 const agents = require('../lib/agents/phase1');
+const neonPipe = require('../lib/agents/neonPipe');
+const sesWire = require('../lib/sesWire');
 const { requireRole } = require('../middleware/auth');
 
 const router = express.Router();
@@ -90,6 +111,33 @@ router.post('/compile', (req, res) => {
   }
 });
 
+router.post('/neon-refresh', async (req, res) => {
+  // House tenant + owner/admin gates already applied by the router
+  // above. Counts only ever come back; no names or emails exist in
+  // the snapshot to leak.
+  if (!neonPipe.neonConfigured()) {
+    return res.status(503).json({
+      ok: false,
+      error: 'neon_not_configured',
+      detail: 'NEON_READONLY_DATABASE_URL is not set on the host, so the live FaithShield user count is unknown (not zero).',
+    });
+  }
+  const result = await neonPipe.refreshNeonSnapshot(db, {});
+  if (!result.ok) {
+    return res.status(502).json({
+      ok: false,
+      feed_down: true,
+      error: 'neon_feed_down',
+      detail: result.error,
+    });
+  }
+  return res.json({
+    ok: true,
+    captured_at: result.captured_at,
+    counts: result.counts,
+  });
+});
+
 router.get('/decisions', (req, res) => {
   const rows = db.prepare(`
     SELECT id, title, detail, status, created_at, done_at FROM agent_decisions
@@ -136,6 +184,84 @@ router.patch('/decisions/:id', (req, res) => {
     console.error('[agents/decisions]', e);
     return res.status(500).json({ ok: false, error: 'server_error' });
   }
+});
+
+// SES wire status (2026-12-15): counts only, no addresses or bodies.
+// Same house-only + admin gate as every route above.
+router.get('/ses-queue', (req, res) => {
+  try {
+    return res.json({ ok: true, queue: sesWire.queueCounts(db) });
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error('[agents/ses-queue]', e);
+    return res.status(500).json({ ok: false, error: 'ses_queue_unreadable', detail: e.message });
+  }
+});
+
+router.get('/ses-dead-list', (req, res) => {
+  try {
+    return res.json({ ok: true, dead_list: sesWire.deadListCounts(db) });
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error('[agents/ses-dead-list]', e);
+    return res.status(500).json({ ok: false, error: 'ses_dead_list_unreadable', detail: e.message });
+  }
+});
+
+// FaithShield Users (Download Emails) tab, 2026-12-15. House tenant +
+// owner/admin gates already applied by the router above; the average
+// Manna user never reaches this. Live read-only Neon SELECT (see
+// neonPipe.fetchFaithshieldUsers); follow-up state joined from the
+// SES wire tables by effective email. Not configured reads plain
+// unknown (503), a Neon failure reads plain feed down (502), and
+// neither state ever carries placeholder rows.
+router.get('/faithshield-users', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const probe = req.query.probe === '1';
+  const page = neonPipe.clampUsersPage({
+    q: typeof req.query.q === 'string' ? req.query.q : '',
+    limit: probe ? 1 : req.query.limit,
+    offset: probe ? 0 : req.query.offset,
+  });
+  const result = await neonPipe.fetchFaithshieldUsers(page);
+  if (!result.ok && !result.configured) {
+    return res.status(503).json({
+      ok: false,
+      error: 'neon_not_configured',
+      detail: 'NEON_READONLY_DATABASE_URL is not set on the host, so the FaithShield user list is unknown (not zero).',
+    });
+  }
+  if (!result.ok) {
+    // Sanitized detail only (status/timeout): no rows, no search term,
+    // no credential, nothing logged with PII in it.
+    // eslint-disable-next-line no-console
+    console.error('[agents/faithshield-users] feed_down');
+    return res.status(502).json({
+      ok: false,
+      feed_down: true,
+      error: 'neon_feed_down',
+      detail: result.error,
+    });
+  }
+  if (probe) {
+    return res.json({
+      ok: true,
+      probe: true,
+      total: result.total,
+      direct_emailable_matching: result.direct_emailable_matching,
+      fetched_at: result.fetched_at,
+    });
+  }
+  const users = neonPipe.joinFollowUpState(db, result.users);
+  return res.json({
+    ok: true,
+    users,
+    total: result.total,
+    direct_emailable_matching: result.direct_emailable_matching,
+    limit: result.limit,
+    offset: result.offset,
+    fetched_at: result.fetched_at,
+  });
 });
 
 module.exports = router;

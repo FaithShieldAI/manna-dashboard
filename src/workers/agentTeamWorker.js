@@ -13,6 +13,13 @@
  * Michael gives the go and the setting is flipped on the host. Documented
  * in .env.example.
  *
+ * Neon pipe (follow-up chain Step 1, 2026-12-15): each cycle first
+ * refreshes the FaithShield user-count snapshot from Neon, async,
+ * when NEON_READONLY_DATABASE_URL is set, then compiles. A refresh
+ * failure records its own feed_down agent run inside the pipe and the
+ * compile still runs on the last true snapshot; it never kills the
+ * cycle or the product. Env unset: no refresh is attempted at all.
+ *
  * Safety (plan rule 9): backstage machinery never takes down the product.
  * The timer is unref'd, a cycle that is still running makes the next tick
  * skip (overlap guard), and cycle errors are logged, never thrown. The
@@ -31,6 +38,10 @@ function agentTeamEnabled(env) {
  *   db          database handle (defaults to src/db)
  *   intervalMs  cycle interval (default 15 minutes)
  *   compileFn   test seam; defaults to compileMorningRead for house tenant
+ *   neonRefreshFn test seam; defaults to the Neon pipe refresh. Called
+ *               before compile only when NEON_READONLY_DATABASE_URL is
+ *               set in opts.env / process.env.
+ *   env         environment override (tests)
  *   log         logger (defaults to console)
  * Returns { cycle, stop, isRunning } or null when disabled by env and
  * opts.force is not set.
@@ -44,7 +55,12 @@ function startAgentTeamWorker(opts) {
   const compileFn = o.compileFn || (() => {
     const { db } = require('../db');
     const { compileMorningRead, HOUSE_TENANT_ID } = require('../lib/agents/phase1');
-    return compileMorningRead(db, { tenantId: HOUSE_TENANT_ID });
+    return compileMorningRead(db, { tenantId: HOUSE_TENANT_ID, env: o.env });
+  });
+  const neonRefreshFn = o.neonRefreshFn || (() => {
+    const { db } = require('../db');
+    const neonPipe = require('../lib/agents/neonPipe');
+    return neonPipe.refreshNeonSnapshot(db, { env: o.env });
   });
 
   let running = false;
@@ -55,6 +71,20 @@ function startAgentTeamWorker(opts) {
     if (running) return { skipped: true, reason: 'overlap' };
     running = true;
     try {
+      // Neon refresh before compile, only when configured. The pipe
+      // records its own feed_down run and never throws; this guard is
+      // belt and braces so even a surprise throw cannot skip compile.
+      const neonPipe = require('../lib/agents/neonPipe');
+      if (neonPipe.neonConfigured(o.env)) {
+        try {
+          const refreshed = await neonRefreshFn();
+          if (refreshed && !refreshed.ok) {
+            log.error('[agents] neon refresh feed down:', refreshed.error || 'unknown');
+          }
+        } catch (e) {
+          log.error('[agents] neon refresh failed:', e && e.message ? e.message : e);
+        }
+      }
       const payload = await compileFn();
       const down = payload && payload.feed_down_lines
         ? payload.feed_down_lines.length : 0;
