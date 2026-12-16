@@ -59,9 +59,9 @@ async function loginClient(email) {
 // the whitelist and the owner allowlist are small sets, and an email
 // can only register once per database.
 
-test('migrations applied: PR tables exist, 032 adds category shelves, 033 adds pr_events, 034 adds snapshot replies, 035 adds live_windows, 036 adds dashboard_payloads, 037 adds family_office, 038 adds user sign-in record, 039 adds warm leads, 040 adds youtube postings, 041 adds ab_affiliate_counts, 042 allows multiple social accounts per platform', () => {
+test('migrations applied: PR tables exist, 032 adds category shelves, 033 adds pr_events, 034 adds snapshot replies, 035 adds live_windows, 036 adds dashboard_payloads, 037 adds family_office, 038 adds user sign-in record, 039 adds warm leads, 040 adds youtube postings, 041 adds ab_affiliate_counts, 042 allows multiple social accounts per platform, 043 adds agent team phase 1', () => {
   const v = db.prepare('SELECT MAX(version) AS v FROM schema_migrations').get().v;
-  assert.equal(v, 42);
+  assert.equal(v, 43);
   const connSql = db.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'connected_socials'"
   ).get().sql;

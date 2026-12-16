@@ -1,0 +1,92 @@
+'use strict';
+/**
+ * Agent Team worker: the Phase 1 agents' own schedule inside Manna
+ * (Michael's order, 2026-12-15; plan Phase 1).
+ *
+ * One cycle compiles the morning read (Morning Numbers, lookers summary,
+ * Health, Project Manager compile) for the house tenant and records every
+ * agent run. Cycles run every 15 minutes, so the read is live and true at
+ * first read in the morning and the health lines stay fresh all day.
+ *
+ * Gated OFF by default: the worker only starts when MANNA_AGENT_TEAM=1 is
+ * set in the host environment. Deploying the code changes nothing until
+ * Michael gives the go and the setting is flipped on the host. Documented
+ * in .env.example.
+ *
+ * Safety (plan rule 9): backstage machinery never takes down the product.
+ * The timer is unref'd, a cycle that is still running makes the next tick
+ * skip (overlap guard), and cycle errors are logged, never thrown. The
+ * compile itself is read-only against product data and idempotent per
+ * day, so a restart mid-cycle loses nothing.
+ */
+
+const DEFAULT_INTERVAL_MS = 15 * 60 * 1000;
+
+function agentTeamEnabled(env) {
+  return (env || process.env).MANNA_AGENT_TEAM === '1';
+}
+
+/**
+ * Start the worker. opts:
+ *   db          database handle (defaults to src/db)
+ *   intervalMs  cycle interval (default 15 minutes)
+ *   compileFn   test seam; defaults to compileMorningRead for house tenant
+ *   log         logger (defaults to console)
+ * Returns { cycle, stop, isRunning } or null when disabled by env and
+ * opts.force is not set.
+ */
+function startAgentTeamWorker(opts) {
+  const o = opts || {};
+  if (!o.force && !agentTeamEnabled(o.env)) return null;
+
+  const log = o.log || console;
+  const intervalMs = o.intervalMs || DEFAULT_INTERVAL_MS;
+  const compileFn = o.compileFn || (() => {
+    const { db } = require('../db');
+    const { compileMorningRead, HOUSE_TENANT_ID } = require('../lib/agents/phase1');
+    return compileMorningRead(db, { tenantId: HOUSE_TENANT_ID });
+  });
+
+  let running = false;
+  let stopped = false;
+
+  async function cycle() {
+    if (stopped) return { skipped: true, reason: 'stopped' };
+    if (running) return { skipped: true, reason: 'overlap' };
+    running = true;
+    try {
+      const payload = await compileFn();
+      const down = payload && payload.feed_down_lines
+        ? payload.feed_down_lines.length : 0;
+      log.log(`[agents] cycle compiled morning read ${payload ? payload.read_date : '?'}`
+        + (down ? ` with ${down} feed-down line(s)` : ' clean'));
+      return { ok: true, payload };
+    } catch (e) {
+      // Logged, never thrown: an agent failure degrades to a health line
+      // and a watcher alarm, never to a dead Manna.
+      log.error('[agents] cycle failed:', e && e.message ? e.message : e);
+      return { ok: false, error: String((e && e.message) || e) };
+    } finally {
+      running = false;
+    }
+  }
+
+  // First cycle shortly after boot so the morning read exists without
+  // waiting a full interval; async and unref'd so boot never blocks.
+  const firstTimer = setTimeout(() => { cycle(); }, o.firstDelayMs != null ? o.firstDelayMs : 1000);
+  if (firstTimer.unref) firstTimer.unref();
+  const timer = setInterval(() => { cycle(); }, intervalMs);
+  if (timer.unref) timer.unref();
+
+  return {
+    cycle,
+    isRunning: () => running,
+    stop() {
+      stopped = true;
+      clearTimeout(firstTimer);
+      clearInterval(timer);
+    },
+  };
+}
+
+module.exports = { startAgentTeamWorker, agentTeamEnabled, DEFAULT_INTERVAL_MS };

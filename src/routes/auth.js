@@ -548,7 +548,8 @@ router.get('/migration-export/:token', requireMigrationToken, (req, res) => {
       'intake_daily', 'live_windows', 'dashboard_payloads',
       'faithshield_subscriptions', 'ab_affiliate_counts', 'provisioning_log',
       'email_verification_tokens', 'password_reset_tokens', 'sessions',
-      'tenant_seed_state'];
+      'tenant_seed_state',
+      'agent_runs', 'morning_reads', 'agent_decisions'];
     
     // 2026-11-19: STREAM the export, one row at a time. The old code built
     // the whole 57-table database into one JS object and res.json()'d it,
@@ -2265,7 +2266,7 @@ router.post('/migration-import/:token', requireMigrationToken, express.json({ li
 // staging-to-production MIGRATION door, not a restore door: it accepts
 // only 21 tables, drops row ids, and force-maps every row to the first
 // tenant. A wipe-restore needs the opposite semantics, so it lives here:
-//   - every table the migration-export captures (RESTORE_ORDER, all 58),
+//   - every table the migration-export captures (RESTORE_ORDER, all 61),
 //     restored in foreign-key dependency order. src/db.js runs with
 //     PRAGMA foreign_keys = ON, so the order is load-bearing: parents
 //     are inserted before children, and the clear phase runs in exact
@@ -2307,6 +2308,7 @@ const RESTORE_ORDER = [
   'dm_log', 'revenue_ledger', 'cost_ledger', 'intake_daily',
   'live_windows', 'dashboard_payloads', 'faithshield_subscriptions',
   'ab_affiliate_counts',
+  'agent_runs', 'morning_reads', 'agent_decisions',
 ];
 
 router.post('/migration-restore/:token', requireMigrationToken, express.json({ limit: '100mb' }), (req, res) => {

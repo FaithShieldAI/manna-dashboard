@@ -272,6 +272,9 @@ api.use('/schools', require('./routes/schools'));
 api.use('/growth', require('./routes/growth'));
 api.use('/facebook', require('./routes/facebook'));
 api.use('/social', require('./routes/socialConnect'));
+// Agent Team Phase 1 morning read + health + decisions (2026-12-15).
+// House-tenant only inside the router; auth/CSRF/limiter from api above.
+api.use('/agents', require('./routes/agents'));
 
 // Compat shim: query-param style tracker endpoints the dashboard HTML calls
 // (API_BASE + '/api/stats?site=KEY'). Tenant-scoped site check first, then
@@ -428,6 +431,23 @@ try {
 
 sessions.purgeExpired();
 setInterval(() => sessions.purgeExpired(), 60 * 60 * 1000).unref(); // hourly
+
+// Agent Team Phase 1 worker (2026-12-15): compiles the morning read every
+// 15 minutes inside Manna. Gated OFF unless MANNA_AGENT_TEAM=1 is set on
+// the host, so deploying this code changes nothing until Michael's go.
+// Guarded like the seeds above: a worker failure logs and never blocks
+// boot or takes the product down.
+try {
+  const { startAgentTeamWorker } = require('./workers/agentTeamWorker');
+  const agentWorker = startAgentTeamWorker();
+  if (agentWorker) {
+    // eslint-disable-next-line no-console
+    console.log('[agents] Agent Team worker on (MANNA_AGENT_TEAM=1), cycle every 15 minutes');
+  }
+} catch (e) {
+  // eslint-disable-next-line no-console
+  console.error('[agents] Agent Team worker failed to start:', e.message);
+}
 
 if (require.main === module) {
   app.listen(PORT, () => {

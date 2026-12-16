@@ -88,4 +88,7 @@ function visitTracking(getDb) {
   };
 }
 
-module.exports = { visitTracking, SESSION_COOKIE, hashIp };
+// BOT_RE is exported so the Agent Team lookers summary (src/lib/agents/
+// phase1.js) filters machine traffic with the exact same pattern the
+// middleware uses to keep bots out of site_visits. One pattern, one place.
+module.exports = { visitTracking, SESSION_COOKIE, hashIp, BOT_RE };
