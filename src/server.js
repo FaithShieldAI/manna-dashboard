@@ -192,9 +192,22 @@ app.get('/app', requireAuthPage, (req, res) => serveApp(req, res));
 // page is a self-contained marketing page with one inline <style> block
 // and no scripts, and STRICT_CSP (style-src 'self') would strip its
 // styling. The auth pages keep STRICT_CSP via sendPage above.
+const { collectRootArrival, utmQueryString } = require('./lib/trackerCollect');
 app.get('/', (req, res) => {
+  // One server-side tracker pageview for every human root arrival,
+  // signed in or out (2026-12-17: the client beacon on sales.html
+  // never fired for signed-in tagged arrivals, and the redirect
+  // dropped the utm tags). Fire and forget: the page never waits
+  // on analytics. Guards (GET-only, prefetch/bot skip, rate cap,
+  // circuit breaker, timeout, kill switch) run synchronously
+  // inside collectRootArrival before the fetch starts; failures
+  // are swallowed there, and the catch here is belt and braces so
+  // no rejection can ever surface at the front door.
+  collectRootArrival(req).catch(() => {});
   const token = req.cookies && req.cookies[sessions.COOKIE_NAME];
-  if (sessions.verifySession(token)) return res.redirect('/app');
+  if (sessions.verifySession(token)) {
+    return res.redirect('/app' + utmQueryString(req.query));
+  }
   res.sendFile(path.join(PUBLIC_DIR, 'sales.html'));
 });
 
