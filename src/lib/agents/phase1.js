@@ -45,6 +45,11 @@ const DEFAULT_SILENT_MINUTES = 60;
 // (src/lib/abAffiliates.js FRESH_MS); older is shown stamped stale, with
 // its received time, never presented as live.
 const AB_FRESH_MS = 30 * 60 * 1000;
+// Armor Bearer pull failure alert threshold, same 12 straight failures
+// the pull itself alerts on (src/lib/abSyncPull.js ALERT_AFTER_FAILURES).
+// Read here directly from ab_sync_state so the compile stays read-only
+// and never pulls the sync module (and its DB handle) into the read.
+const AB_SYNC_ALERT_AFTER_FAILURES = 12;
 
 function silentThresholdMinutes(env) {
   const n = parseInt((env || process.env).MANNA_AGENT_SILENT_MINUTES, 10);
@@ -309,15 +314,117 @@ function warmLeadsSection(db, tenantId, now) {
   };
 }
 
+/**
+ * Armor Bearer pull failure state (ab_sync_state, migration 049),
+ * read-only. Below the alert threshold the count rides in the section
+ * line without alarm; at or past it, sync_line is the failure alarm
+ * the compile puts in feed_down_lines. No table or no row (pull never
+ * ran, gate still off) is a clean zero, not a failure. An earlier-
+ * draft table without alert columns still reports its failure count;
+ * a corrupt count reports unknown and alarms; failure state older
+ * than the counts on hand is stale (already recovered) and does not
+ * false-alarm over fresh counts (red team 2026-12-17).
+ */
+function abSyncFailureState(db, countsReceivedAt) {
+  const clean = {
+    sync_consecutive_failures: 0, sync_last_ok_at: null,
+    sync_last_error: null, sync_alert_status: null,
+    sync_alert_due: false, sync_line: null,
+  };
+  if (!tableExists(db, 'ab_sync_state')) return clean;
+  let row;
+  try {
+    row = db.prepare(
+      'SELECT consecutive_failures, last_ok_at, last_failed_at, last_error, alert_status FROM ab_sync_state WHERE id = 1'
+    ).get();
+  } catch (e) {
+    // Earlier draft of 049 without the alert columns (or without
+    // last_failed_at): read what exists. Returning clean here hid
+    // 15 straight failures behind a healthy-looking line (red team
+    // 2026-12-17); only a truly unreadable table is a feed problem.
+    try {
+      row = db.prepare(
+        'SELECT consecutive_failures, last_ok_at, last_error FROM ab_sync_state WHERE id = 1'
+      ).get();
+      if (row) { row.last_failed_at = null; row.alert_status = null; }
+    } catch (e2) {
+      return {
+        sync_consecutive_failures: null, sync_last_ok_at: null,
+        sync_last_error: null, sync_alert_status: null,
+        sync_alert_due: true,
+        sync_line: 'Armor Bearer sync state could not be read, so whether '
+          + 'the sync is failing is unknown. The counts are the last good '
+          + 'counts, not proven live.',
+      };
+    }
+  }
+  if (!row) return clean;
+  const rawFailures = Number(row.consecutive_failures);
+  if (!Number.isFinite(rawFailures) || rawFailures < 0) {
+    // Corrupt count (text/negative from a restore): unknown, never a
+    // clean zero and never a nonsense "-3 straight failed pulls".
+    return {
+      sync_consecutive_failures: null,
+      sync_last_ok_at: row.last_ok_at || null,
+      sync_last_error: row.last_error || null,
+      sync_alert_status: row.alert_status || null,
+      sync_alert_due: true,
+      sync_line: 'Armor Bearer sync state is unreadable (failure count '
+        + 'corrupt), so whether the sync is failing is unknown. The '
+        + 'counts are the last good counts, not proven live.',
+    };
+  }
+  const failures = Math.floor(rawFailures);
+  if (!failures) return clean;
+  // Stale failure state: counts landed (or a pull succeeded) after
+  // the last recorded failure, so the run this row describes already
+  // recovered and only the state write was lost. Alarming "not live"
+  // over fresh counts is a false alarm; the next recorded failure
+  // updates last_failed_at and the line returns on its own.
+  const failedMs = Date.parse(row.last_failed_at || '');
+  const recoveredMs = Math.max(
+    Date.parse(countsReceivedAt || '') || NaN,
+    Date.parse(row.last_ok_at || '') || NaN);
+  if (Number.isFinite(failedMs) && Number.isFinite(recoveredMs)
+      && recoveredMs > failedMs) {
+    return { ...clean, sync_last_ok_at: row.last_ok_at || null };
+  }
+  const alertDue = failures >= AB_SYNC_ALERT_AFTER_FAILURES;
+  return {
+    sync_consecutive_failures: failures,
+    sync_last_ok_at: row.last_ok_at || null,
+    sync_last_error: row.last_error || null,
+    sync_alert_status: row.alert_status || null,
+    sync_alert_due: alertDue,
+    sync_line: alertDue
+      ? `Armor Bearer sync is failing: ${failures} straight failed pulls `
+        + `(alert threshold ${AB_SYNC_ALERT_AFTER_FAILURES}), last good pull `
+        + `${row.last_ok_at || 'never recorded'}, last error: ${row.last_error || 'unknown'}. `
+        + 'The counts are the last good counts, not live.'
+      : `Armor Bearer sync: ${failures} straight failed pull${failures === 1 ? '' : 's'}, `
+        + `below the alert threshold of ${AB_SYNC_ALERT_AFTER_FAILURES}.`,
+  };
+}
+
 function abAffiliatesSection(db, now) {
   if (!tableExists(db, 'ab_affiliate_counts')) {
-    throw new Error('ab_affiliate_counts table missing (migration 041 not applied?)');
+    // Carry the sync state on the error so the compile can still name
+    // a failing sync in the feed-down line instead of a generic
+    // section failure (red team 2026-12-17).
+    const err = new Error('ab_affiliate_counts table missing (migration 041 not applied?)');
+    err.sync = abSyncFailureState(db);
+    throw err;
   }
   const row = db.prepare(
     'SELECT approved, pending, rejected, excluded, raw_total, source_generated_at, received_at FROM ab_affiliate_counts WHERE id = 1'
   ).get();
+  const sync = abSyncFailureState(db, row ? row.received_at : null);
   if (!row) {
-    return { available: false, approved: null, line: 'Armor Bearer affiliates: no counts received yet, count unknown (not zero).' };
+    return {
+      available: false, approved: null, ...sync,
+      line: 'Armor Bearer affiliates: no counts received yet, count unknown (not zero).'
+        + (sync.sync_line ? ` ${sync.sync_line}` : ''),
+    };
   }
   const ageMs = now.getTime() - new Date(row.received_at).getTime();
   const stale = !(ageMs >= 0 && ageMs <= AB_FRESH_MS);
@@ -326,8 +433,10 @@ function abAffiliatesSection(db, now) {
     approved: row.approved, pending: row.pending, rejected: row.rejected,
     excluded: row.excluded, raw_total: row.raw_total,
     received_at: row.received_at, source_generated_at: row.source_generated_at,
+    ...sync,
     line: `Armor Bearer affiliates: ${row.approved} approved, ${row.pending} pending `
-      + `(counts received ${row.received_at}${stale ? ', stale: the sync has not landed inside 30 minutes' : ''}).`,
+      + `(counts received ${row.received_at}${stale ? ', stale: the sync has not landed inside 30 minutes' : ''}).`
+      + (sync.sync_line ? ` ${sync.sync_line}` : ''),
   };
 }
 
@@ -635,6 +744,7 @@ function compileMorningRead(db, opts) {
         section: feedDownSection(label, e, sectionOf(prevPayload, name), prevAt),
         down: true,
         error: String((e && e.message) || e),
+        err: e,
       };
     }
   };
@@ -647,6 +757,13 @@ function compileMorningRead(db, opts) {
     () => (feeds.warmLeads || warmLeadsSection)(db, tenantId, now));
   const ab = runSection('ab_affiliates', 'Armor Bearer affiliates',
     () => (feeds.abAffiliates || abAffiliatesSection)(db, now));
+  // Counts table missing but sync state readable: keep the failure
+  // line in the section (and therefore in feed_down_lines) instead
+  // of losing it behind the generic feed-down line.
+  if (ab.down && ab.err && ab.err.sync) {
+    Object.assign(ab.section, ab.err.sync);
+    if (ab.err.sync.sync_line) ab.section.line += ` ${ab.err.sync.sync_line}`;
+  }
   const email = runSection('email', 'email snapshot',
     () => (feeds.email || emailSnapshotSection)(db, tenantId, now));
   // FaithShield users from the Neon pipe snapshot (follow-up chain
@@ -658,7 +775,10 @@ function compileMorningRead(db, opts) {
   const faithshield = runSection('faithshield_users', 'FaithShield users',
     () => (feeds.faithshieldUsers || neonPipe.faithshieldUsersSection)(db, now, o.env));
   const numbersDown = [signups, warm, ab, email, faithshield]
-    .filter(s => s.down || (s.section && s.section.feed_down));
+    .filter(s => s.down || (s.section && s.section.feed_down)
+      // Armor Bearer sync at/past the failure alert threshold is a
+      // feed-down morning, same threshold the pull alerts Michael on.
+      || (s.section && s.section.sync_alert_due));
   recordRun(db, 'morning_numbers', numbersDown.length ? 'feed_down' : 'ok',
     numbersStart, new Date(),
     { down: numbersDown.map(s => s.error || (s.section && s.section.line) || 'feed down') });
@@ -716,7 +836,13 @@ function compileMorningRead(db, opts) {
   if (decisionsDown) feedDownLines.push(decisionsSection.line);
   // Stale or never-synced feeds are named too, in plain words, so an old
   // number is never read as a live one.
-  if (ab.section.available && ab.section.stale) {
+  // Armor Bearer sync failure at/past the alert threshold: the
+  // failure line itself is the alarm, and it supersedes the generic
+  // stale line (same root cause, plainer words). Below the threshold
+  // the failure count rides in the section line only, no alarm here.
+  if (ab.section.sync_alert_due && ab.section.sync_line) {
+    feedDownLines.push(ab.section.sync_line);
+  } else if (ab.section.available && ab.section.stale) {
     feedDownLines.push('Armor Bearer affiliate counts are stale: the sync has not landed inside 30 minutes.');
   }
   if (warm.section.available === false || warm.section.stale) feedDownLines.push(warm.section.line);
@@ -799,6 +925,7 @@ module.exports = {
   lookersSection,
   warmLeadsSection,
   abAffiliatesSection,
+  abSyncFailureState,
   emailSnapshotSection,
   healthSection,
   backupAge,

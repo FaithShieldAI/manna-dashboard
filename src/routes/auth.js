@@ -185,6 +185,13 @@ router.post('/register', authLimiter, async (req, res) => {
           text: lines.join('\n'),
           campaign: 'signup-alert',
           templateKey: 'signup-alert',
+        }).then((result) => {
+          // Record the outcome so the in-Manna backstop
+          // (src/lib/signupAlertBackstop.js) never double-alerts a
+          // sent alert and retries a stubbed one when a real mail
+          // pipe exists. Best effort, never breaks registration.
+          require('../lib/signupAlertBackstop')
+            .recordInstantAlert(db, created.userId, result);
         }).catch((e) => console.error('[auth/register] signup alert failed:', e.message));
       }
     } catch (e) {
@@ -550,7 +557,8 @@ router.get('/migration-export/:token', requireMigrationToken, (req, res) => {
       'email_verification_tokens', 'password_reset_tokens', 'sessions',
       'tenant_seed_state',
       'agent_runs', 'morning_reads', 'agent_decisions', 'neon_snapshots',
-      'ses_outbox', 'email_dead_list', 'ses_events'];
+      'ses_outbox', 'email_dead_list', 'ses_events',
+      'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state'];
     
     // 2026-11-19: STREAM the export, one row at a time. The old code built
     // the whole 57-table database into one JS object and res.json()'d it,
@@ -2311,6 +2319,7 @@ const RESTORE_ORDER = [
   'ab_affiliate_counts',
   'agent_runs', 'morning_reads', 'agent_decisions', 'neon_snapshots',
   'ses_outbox', 'email_dead_list', 'ses_events',
+  'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state',
 ];
 
 router.post('/migration-restore/:token', requireMigrationToken, express.json({ limit: '100mb' }), (req, res) => {

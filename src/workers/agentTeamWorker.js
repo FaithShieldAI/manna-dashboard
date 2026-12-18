@@ -62,6 +62,19 @@ function startAgentTeamWorker(opts) {
     const neonPipe = require('../lib/agents/neonPipe');
     return neonPipe.refreshNeonSnapshot(db, { env: o.env });
   });
+  // Server-side timers (2026-12-17): Armor Bearer pull and sign-up
+  // alert backstop ride this timer instead of Muse crons. Each is
+  // gated OFF by its own env flag inside its module, so a cycle with
+  // the flags unset does exactly what it did before.
+  const abPullFn = o.abPullFn || (() => {
+    const { db } = require('../db');
+    return require('../lib/abSyncPull').pullAbCounts({ db, env: o.env });
+  });
+  const signupBackstopFn = o.signupBackstopFn || (() => {
+    const { db } = require('../db');
+    return require('../lib/signupAlertBackstop')
+      .runSignupAlertBackstop({ db, env: o.env });
+  });
 
   let running = false;
   let stopped = false;
@@ -84,6 +97,29 @@ function startAgentTeamWorker(opts) {
         } catch (e) {
           log.error('[agents] neon refresh failed:', e && e.message ? e.message : e);
         }
+      }
+      // Mechanical timers before compile, so the morning read sees
+      // this cycle's Armor Bearer counts. Each records its own
+      // failure state and never throws; guards are belt and braces.
+      try {
+        const pulled = await abPullFn();
+        if (pulled && pulled.ok === false) {
+          log.error('[agents] armor bearer pull failed:', pulled.error || 'unknown');
+          if (pulled.alert && pulled.alert.attempted) {
+            log.error('[agents] armor bearer sync failure alert '
+              + (pulled.alert.sent ? 'sent to Michael.' : 'stubbed, owed until a real mail pipe exists.'));
+          }
+        }
+      } catch (e) {
+        log.error('[agents] armor bearer pull failed:', e && e.message ? e.message : e);
+      }
+      try {
+        const backstop = await signupBackstopFn();
+        if (backstop && (backstop.alerted || backstop.stubbed || backstop.errors)) {
+          log.log(`[agents] signup alert backstop: alerted=${backstop.alerted} stubbed=${backstop.stubbed} pending=${backstop.pending} errors=${backstop.errors || 0}`);
+        }
+      } catch (e) {
+        log.error('[agents] signup alert backstop failed:', e && e.message ? e.message : e);
       }
       const payload = await compileFn();
       const down = payload && payload.feed_down_lines
