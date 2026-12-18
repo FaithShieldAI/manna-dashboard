@@ -38,7 +38,7 @@ function verifySession(token) {
     SELECT s.id AS session_id, s.expires_at,
            u.id AS user_id, u.tenant_id, u.email, u.display_name, u.role, u.email_verified_at, u.created_at
     FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ?`).get(tokenHash);
+    WHERE s.token_hash = ? AND u.disabled_at IS NULL`).get(tokenHash);
   if (!row) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) {
     db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);

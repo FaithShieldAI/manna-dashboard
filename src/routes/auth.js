@@ -246,7 +246,7 @@ router.post('/login', authLimiter, loginLimiter, async (req, res) => {
       ? await password.verify(String(pw || ''), user.password_hash)
       : await password.verify(String(pw || ''), password.DUMMY_HASH);
 
-    if (!ok || !user) {
+    if (!ok || !user || user.disabled_at) {
       return res.status(401).json({ ok: false, error: 'invalid_credentials' });
     }
 
@@ -415,7 +415,7 @@ router.post('/forgot-password', authLimiter, async (req, res) => {
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const user = EMAIL_RE.test(cleanEmail) ? unscoped.getUserByEmail(cleanEmail) : null;
 
-    if (user) {
+    if (user && !user.disabled_at) {
       const rawToken = crypto.randomBytes(32).toString('hex');
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
       transaction(() => {
@@ -455,7 +455,7 @@ router.post('/reset-password', authLimiter, async (req, res) => {
     }
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const row = db.prepare(
-      'SELECT id, user_id, expires_at FROM password_reset_tokens WHERE token_hash = ?'
+      'SELECT prt.id, prt.user_id, prt.expires_at FROM password_reset_tokens prt JOIN users u ON u.id = prt.user_id WHERE prt.token_hash = ? AND u.disabled_at IS NULL'
     ).get(tokenHash);
     if (!row || new Date(row.expires_at).getTime() < Date.now()) {
       return res.status(400).json({ ok: false, error: 'invalid_token' });

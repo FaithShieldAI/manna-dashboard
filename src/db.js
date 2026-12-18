@@ -1148,7 +1148,7 @@ const unscoped = {
   db,
   getUserByEmail(email) {
     return db.prepare(
-      'SELECT id, tenant_id, email, password_hash, display_name, role, email_verified_at, created_at FROM users WHERE email = ?'
+      'SELECT id, tenant_id, email, password_hash, display_name, role, email_verified_at, created_at, disabled_at FROM users WHERE email = ?'
     ).get(email);
   },
   getUserById(id) {
