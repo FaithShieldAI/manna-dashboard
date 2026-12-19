@@ -144,13 +144,26 @@ const PITCH_STATUSES = ['identified', 'pitched', 'responded', 'booked', 'recorde
 router.get('/podcasts/outreach', (req, res) => {
   const t = req.tenant.id;
   const rows = db.prepare(
-    `SELECT po.*, i.handle, i.email, i.platform, i.notes AS influencer_notes
+    `SELECT po.*, i.handle, i.email, i.platform, i.notes AS influencer_notes, (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal') AS provided
      FROM podcast_outreach po
      JOIN influencers i ON i.id = po.influencer_id
      WHERE po.tenant_id = ?
+       AND (? = 1 OR NOT ((i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal') AND i.status <> 'vetted'))
      ORDER BY po.created_at DESC LIMIT 200`
-  ).all(t);
-  res.json({ ok: true, outreach: rows });
+  ).all(t, t);
+  // AFFILIATE LIST SAFETY v3: mask ONLY D2RM-provided rows; a
+  // tenant's own podcast contacts show normally.
+  const safeRows = t === 1 ? rows : rows.map((r) => {
+    const { provided, ...rest } = r;
+    if (!provided) return { ...rest, email_hidden: false };
+    return {
+      ...rest, email: null, email_hidden: true,
+      influencer_notes: typeof r.influencer_notes === 'string'
+        ? r.influencer_notes.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[hidden]')
+        : r.influencer_notes,
+    };
+  });
+  res.json({ ok: true, outreach: safeRows });
 });
 
 router.post('/podcasts/outreach', (req, res) => {
@@ -159,8 +172,9 @@ router.post('/podcasts/outreach', (req, res) => {
   const iid = parseInt(influencer_id, 10);
   if (!Number.isInteger(iid) || iid < 1) return res.status(400).json({ ok: false, error: 'invalid_influencer' });
   const inf = db.prepare(
-    `SELECT id FROM influencers WHERE tenant_id = ? AND id = ? AND category = 'podcast'`
-  ).get(t, iid);
+    `SELECT id FROM influencers WHERE tenant_id = ? AND id = ? AND category = 'podcast'
+       AND (? = 1 OR NOT ((external_id IS NOT NULL OR COALESCE(source,'') = 'd2rm-arsenal') AND status <> 'vetted'))`
+  ).get(t, iid, t);
   if (!inf) return res.status(404).json({ ok: false, error: 'podcast_not_found' });
   const ps = PITCH_STATUSES.includes(pitch_status) ? pitch_status : 'identified';
   try {

@@ -146,6 +146,43 @@ function forTenant(tenantId) {
     throw new Error('forTenant: invalid tenantId');
   }
   const t = tenantId;
+  // AFFILIATE LIST SAFETY v3 (prep 2026-12-19, Michael chose B
+  // vetted-only; Claude fix): D2RM-provided contacts (arsenal seed:
+  // external_id set or source='d2rm-arsenal') are send-through only
+  // AND vetted only for non-house tenants. ONLY provided rows are
+  // masked; a tenant's own collected/imported rows show normally.
+  // Provided rows that are not status='vetted'
+  // (unvetted + rejected) are hidden from every tenant-facing list,
+  // count, pipeline and pending read below. Rows a tenant collected
+  // itself (no external_id, other source) stay visible to that tenant
+  // WITH email, so its own book and vetting queue keep working.
+  // House tenant 1 unchanged. No data is deleted; the gate
+  // is at read/send selection, so house vetting a row later unlocks
+  // it for affiliates with no reseed. Notes scrubbed of email-shaped
+  // text too.
+  const HOUSE_TENANT_ID = 1;
+  const isHouse = t === HOUSE_TENANT_ID;
+  const isProvided = (r) => r.provided === 1 || r.provided === true ||
+    (r.external_id !== undefined && r.external_id !== null) ||
+    r.source === 'd2rm-arsenal';
+  const maskContactEmails = (rows) => {
+    if (isHouse) return rows;
+    return rows.map((r) => {
+      const out = { ...r };
+      delete out.provided;
+      if (!isProvided(r)) { out.email_hidden = false; return out; }
+      if ('email' in out) out.email = null;
+      if (typeof out.notes === 'string') {
+        out.notes = out.notes.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[hidden]');
+      }
+      out.email_hidden = true;
+      return out;
+    });
+  };
+  // SQL fragment (no params) hiding gated provided rows, for queries
+  // on the influencers table (alias-free). Empty for house.
+  const vettedGate = isHouse ? '' :
+    " AND NOT ((external_id IS NOT NULL OR COALESCE(source,'') = 'd2rm-arsenal') AND status <> 'vetted')";
 
   return {
     tenantId: t,
@@ -258,11 +295,17 @@ function forTenant(tenantId) {
           'SELECT segment_key, label, note, tracked FROM warm_lead_segments WHERE tenant_id = ? ORDER BY segment_key'
         ).all(t);
         const leadStmt = db.prepare(`
-          SELECT name, email, opens, clicks, last_activity FROM warm_leads
+          SELECT name, email, opens, clicks, last_activity,
+            EXISTS (SELECT 1 FROM influencers i
+              WHERE i.tenant_id = warm_leads.tenant_id
+                AND LOWER(i.email) = LOWER(warm_leads.email)
+                AND (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal')
+            ) AS provided
+          FROM warm_leads
           WHERE tenant_id = ? AND segment_key = ?
           ORDER BY (clicks IS NULL), clicks DESC, (opens IS NULL), opens DESC,
                    (last_activity IS NULL OR last_activity = ''), last_activity DESC`);
-        return segs.map(s => ({ ...s, leads: leadStmt.all(t, s.segment_key) }));
+        return segs.map(s => ({ ...s, leads: maskContactEmails(leadStmt.all(t, s.segment_key)) }));
       } catch (e) {
         return []; // pre-migration-039 DB: no warm data, not an error
       }
@@ -337,7 +380,7 @@ function forTenant(tenantId) {
     // Headline "collected" number for the Overview collected-vs-sent pair:
     // every lead in the tenant's book, all categories, all statuses.
     leadTotal() {
-      const row = db.prepare('SELECT COUNT(*) AS n FROM influencers WHERE tenant_id = ?').get(t);
+      const row = db.prepare('SELECT COUNT(*) AS n FROM influencers WHERE tenant_id = ?' + vettedGate).get(t);
       return row ? row.n : 0;
     },
     // -- lead pipelines (derived funnels) --------------------------------
@@ -350,7 +393,7 @@ function forTenant(tenantId) {
     // consumers (the assistant's context builder) treat both alike.
     leadPipelines() {
       const rows = db.prepare(
-        'SELECT category, status, COUNT(*) AS n FROM influencers WHERE tenant_id = ? GROUP BY category, status'
+        'SELECT category, status, COUNT(*) AS n FROM influencers WHERE tenant_id = ?' + vettedGate + ' GROUP BY category, status'
       ).all(t);
       const byCategory = new Map();
       for (const r of rows) {
@@ -385,17 +428,17 @@ function forTenant(tenantId) {
 
     // -- influencers ------------------------------------------------------
     influencers({ category, status, limit = 200 } = {}) {
-      let sql = 'SELECT id, handle, platform, email, tier, category, status, notes, source, emails_queued, emails_sent, emails_opened, emails_clicked, last_emailed_at, created_at FROM influencers WHERE tenant_id = ?';
+      let sql = 'SELECT id, handle, platform, email, tier, category, status, notes, source, (external_id IS NOT NULL OR COALESCE(source,\'\') = \'d2rm-arsenal\') AS provided, emails_queued, emails_sent, emails_opened, emails_clicked, last_emailed_at, created_at FROM influencers WHERE tenant_id = ?' + vettedGate;
       const params = [t];
       if (category) { sql += ' AND category = ?'; params.push(category); }
       if (status) { sql += ' AND status = ?'; params.push(status); }
       sql += ' ORDER BY created_at DESC LIMIT ?';
       params.push(limit);
-      return db.prepare(sql).all(...params);
+      return maskContactEmails(db.prepare(sql).all(...params));
     },
     influencerCategoryCounts() {
       return db.prepare(
-        'SELECT category, COUNT(*) AS n FROM influencers WHERE tenant_id = ? GROUP BY category'
+        'SELECT category, COUNT(*) AS n FROM influencers WHERE tenant_id = ?' + vettedGate + ' GROUP BY category'
       ).all(t);
     },
     influencerTierCounts() {
@@ -406,26 +449,30 @@ function forTenant(tenantId) {
       // the app holds (2026-11-21 audit: the cards read a followers
       // field that is never selected and showed 0 forever).
       return db.prepare(
-        'SELECT tier, COUNT(*) AS n FROM influencers WHERE tenant_id = ? AND tier IS NOT NULL GROUP BY tier'
+        'SELECT tier, COUNT(*) AS n FROM influencers WHERE tenant_id = ? AND tier IS NOT NULL' + vettedGate + ' GROUP BY tier'
       ).all(t);
     },
     influencerVettedCounts() {
       // Rows of { category, status, n } for the Vetted tab.
       return db.prepare(
-        'SELECT category, status, COUNT(*) AS n FROM influencers WHERE tenant_id = ? GROUP BY category, status'
+        'SELECT category, status, COUNT(*) AS n FROM influencers WHERE tenant_id = ?' + vettedGate + ' GROUP BY category, status'
       ).all(t);
     },
     pendingVetted({ category, limit = 100 } = {}) {
-      let sql = 'SELECT id, handle, platform, email, tier, category, status, source, created_at FROM influencers WHERE tenant_id = ? AND status = ?';
+      let sql = 'SELECT id, handle, platform, email, tier, category, status, source, (external_id IS NOT NULL OR COALESCE(source,\'\') = \'d2rm-arsenal\') AS provided, created_at FROM influencers WHERE tenant_id = ? AND status = ?' + vettedGate;
       const params = [t, 'unvetted'];
       if (category) { sql += ' AND category = ?'; params.push(category); }
       sql += ' ORDER BY created_at DESC LIMIT ?';
       params.push(limit);
-      return db.prepare(sql).all(...params);
+      return maskContactEmails(db.prepare(sql).all(...params));
     },
     setInfluencerStatus(id, status) {
+      // v2: a non-house tenant must not vet its own provided rows
+      // (approve would unlock gated contacts). Own-collected rows only.
+      const guard = isHouse ? '' :
+        " AND external_id IS NULL AND (source IS NULL OR source <> 'd2rm-arsenal')";
       const r = db.prepare(
-        'UPDATE influencers SET status = ? WHERE tenant_id = ? AND id = ?'
+        'UPDATE influencers SET status = ? WHERE tenant_id = ? AND id = ?' + guard
       ).run(status, t, id);
       return r.changes > 0;
     },

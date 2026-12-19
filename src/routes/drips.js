@@ -126,15 +126,26 @@ router.get('/due', (req, res) => {
     SELECT de.id AS enrollment_id, de.drip_id, de.contact_email, de.current_step,
            de.next_send_at,
            dc.name AS drip_name, dc.product, dc.language, dc.audience,
-           ds.id AS step_id, ds.step_order, ds.delay_hours, ds.template_key, ds.subject
+           ds.id AS step_id, ds.step_order, ds.delay_hours, ds.template_key, ds.subject,
+           EXISTS (SELECT 1 FROM influencers i
+             WHERE i.tenant_id = de.tenant_id
+               AND LOWER(i.email) = LOWER(de.contact_email)
+               AND (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal')
+           ) AS provided
     FROM drip_enrollments de
     JOIN drip_campaigns dc ON dc.id = de.drip_id AND dc.tenant_id = de.tenant_id
     JOIN drip_steps ds ON ds.drip_id = de.drip_id AND ds.tenant_id = de.tenant_id
                       AND ds.step_order = de.current_step
     WHERE de.tenant_id = ? AND de.status = 'active' AND de.next_send_at <= ?
       AND dc.status = 'active' AND ds.status = 'active'
+      AND (? = 1 OR NOT EXISTS (
+        SELECT 1 FROM influencers i
+        WHERE i.tenant_id = de.tenant_id
+          AND LOWER(i.email) = LOWER(de.contact_email)
+          AND (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal')
+          AND i.status <> 'vetted'))
     ORDER BY de.next_send_at ASC
-  `).all(t, now);
+  `).all(t, now, t);
   const scheduled = db.prepare(`
     SELECT ss.id, ss.campaign_id, ss.scheduled_at, ss.created_at,
            ec.name AS campaign_name
@@ -143,7 +154,18 @@ router.get('/due', (req, res) => {
     WHERE ss.tenant_id = ? AND ss.status = 'pending' AND ss.scheduled_at <= ?
     ORDER BY ss.scheduled_at ASC
   `).all(t, now);
-  res.json({ ok: true, enrollments, scheduled });
+  // AFFILIATE LIST SAFETY v3: mask ONLY enrollments matching a
+  // D2RM-provided contact; tenant-entered/own addresses show
+  // normally. Gated provided contacts excluded above. NOTE: an
+  // external worker sending from this feed for provided contacts
+  // must move server-side; no in-repo consumer of /due was found.
+  const safeEnrollments = t === 1 ? enrollments : enrollments.map((e) => {
+    const { provided, ...rest } = e;
+    return provided
+      ? { ...rest, contact_email: null, email_hidden: true }
+      : { ...rest, email_hidden: false };
+  });
+  res.json({ ok: true, enrollments: safeEnrollments, scheduled });
 });
 
 // ---------------------------------------------------------------------------
@@ -306,6 +328,20 @@ router.post('/:id/enroll', (req, res) => {
     return res.status(400).json({ ok: false, error: 'invalid_email', invalid });
   }
 
+  // AFFILIATE LIST SAFETY v2: non-house tenants cannot enroll a
+  // D2RM-provided contact that is not vetted, even if they know or
+  // guess the address. Own-collected and vetted provided pass.
+  if (t !== 1) {
+    const gated = db.prepare(`
+      SELECT LOWER(email) AS e FROM influencers
+      WHERE tenant_id = ? AND email IS NOT NULL
+        AND (external_id IS NOT NULL OR COALESCE(source,'') = 'd2rm-arsenal')
+        AND status <> 'vetted'`).all(t).map(r => r.e);
+    const blocked = unique.filter(e => gated.includes(e));
+    if (blocked.length) {
+      return res.status(403).json({ ok: false, error: 'contact_not_vetted', blocked_count: blocked.length });
+    }
+  }
   const next = hoursFromNow(step0.delay_hours);
   const result = transaction(() => {
     const upsert = db.prepare(`

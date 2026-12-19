@@ -95,6 +95,14 @@ function getDueEnrollments(tenantFilter) {
     JOIN tenants t ON t.id = de.tenant_id
     WHERE de.status = 'active' AND de.next_send_at <= ?
       AND dc.status = 'active' AND ds.status = 'active'
+      -- AFFILIATE LIST SAFETY v2: gated provided contacts (non-house,
+      -- not vetted) are unsendable even if enrolled before the gate.
+      AND (de.tenant_id = 1 OR NOT EXISTS (
+        SELECT 1 FROM influencers i
+        WHERE i.tenant_id = de.tenant_id
+          AND LOWER(i.email) = LOWER(de.contact_email)
+          AND (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal')
+          AND i.status <> 'vetted'))
       ${tenantClause}
     ORDER BY de.next_send_at ASC
   `).all(...params);
