@@ -95,14 +95,24 @@ function getDueEnrollments(tenantFilter) {
     JOIN tenants t ON t.id = de.tenant_id
     WHERE de.status = 'active' AND de.next_send_at <= ?
       AND dc.status = 'active' AND ds.status = 'active'
-      -- AFFILIATE LIST SAFETY v2: gated provided contacts (non-house,
-      -- not vetted) are unsendable even if enrolled before the gate.
+      -- AFFILIATE LIST SAFETY v2 + DEDUPE-PROBE MITIGATION: gated
+      -- provided contacts (non-house, not vetted) are unsendable
+      -- even if enrolled (enroll is uniform now), UNLESS the tenant
+      -- also holds its own collected/imported copy of the address:
+      -- its own contact is its own to mail, and blocking it would
+      -- re-open the membership probe after a collection run.
       AND (de.tenant_id = 1 OR NOT EXISTS (
         SELECT 1 FROM influencers i
         WHERE i.tenant_id = de.tenant_id
           AND LOWER(i.email) = LOWER(de.contact_email)
           AND (i.external_id IS NOT NULL OR COALESCE(i.source,'') = 'd2rm-arsenal')
-          AND i.status <> 'vetted'))
+          AND i.status <> 'vetted')
+        OR EXISTS (
+        SELECT 1 FROM influencers o
+        WHERE o.tenant_id = de.tenant_id
+          AND LOWER(o.email) = LOWER(de.contact_email)
+          AND o.external_id IS NULL
+          AND COALESCE(o.source,'') <> 'd2rm-arsenal'))
       ${tenantClause}
     ORDER BY de.next_send_at ASC
   `).all(...params);

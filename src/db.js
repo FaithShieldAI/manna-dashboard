@@ -478,8 +478,18 @@ function forTenant(tenantId) {
     },
     influencerEmails() {
       // Lowercased email set for collection dedupe.
+      // DEDUPE-PROBE MITIGATION: for non-house tenants, D2RM-provided
+      // rows are EXCLUDED from the dedupe set. Otherwise seeding a
+      // collection page with a candidate address reveals membership
+      // in the seeded copy (found/new counts drop, lead absent).
+      // Excluded, a candidate the tenant itself published/collected
+      // behaves exactly like an unknown address: counted, returned,
+      // and stored as the tenant's own row. Own rows still dedupe.
+      // House unchanged.
+      const providedExclusion = isHouse ? '' :
+        " AND external_id IS NULL AND COALESCE(source,'') <> 'd2rm-arsenal'";
       return new Set(
-        db.prepare('SELECT LOWER(email) AS e FROM influencers WHERE tenant_id = ? AND email IS NOT NULL')
+        db.prepare('SELECT LOWER(email) AS e FROM influencers WHERE tenant_id = ? AND email IS NOT NULL' + providedExclusion)
           .all(t).map(r => r.e)
       );
     },
