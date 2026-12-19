@@ -81,6 +81,7 @@ app.use((req, res, next) => {
   // of entries; its route mounts its own 16mb parser, token-gated like
   // the other doors).
   if (req.path.startsWith('/api/auth/pr-targets-seed/')) return next();
+  if (req.path === '/api/contact-import/preview' || req.path === '/api/contact-import/commit') return next();
   return jsonBody(req, res, next);
 });
 // Influencer auto-provision webhook (Armor Bearer -> Manna). Mounted before
@@ -282,6 +283,7 @@ api.use('/ip-registry', require('./routes/ipRegistry'));
 api.use('/billing', require('./routes/billing'));
 api.use('/team', require('./routes/team'));
 api.use('/leads', require('./routes/leads'));
+api.use('/contact-import', require('./routes/contactImport'));
 api.use('/onboarding', require('./routes/onboarding'));
 api.use('/assistant', require('./routes/assistant'));
 api.use('/scribe', require('./routes/scribe'));

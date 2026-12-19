@@ -180,6 +180,20 @@ async function processItem(item) {
   const attempt = (item.send_attempts || 0) + 1;
   const label = `tenant=${item.tenant_id} drip=${item.drip_id} to=${item.contact_email} step=${item.current_step} template=${item.template_key}`;
 
+  // 0) Suppression gate: global dead list (unsubscribe/bounce/complaint)
+  // is respected at send time, including for imported contacts.
+  const deadRow = db.prepare('SELECT 1 AS x FROM email_dead_list WHERE LOWER(email) = LOWER(?)').get(item.contact_email);
+  if (deadRow) {
+    recordSend({
+      tenantId: item.tenant_id, dripId: item.drip_id, enrollmentId: item.enrollment_id,
+      email: item.contact_email, templateKey: item.template_key,
+      status: 'failed', attempt, error: 'dead_listed',
+    });
+    db.prepare("UPDATE drip_enrollments SET status = 'unsubscribed' WHERE id = ?").run(item.enrollment_id);
+    log(`SKIP dead_list ${label}`);
+    return 'skipped_dead_list';
+  }
+
   // 1) Quota gate — never exceed the tenant's monthly email limit.
   const quota = quotaState(item.tenant_id, item.tenant_plan, item.subscription_status);
   if (quota.limit != null && quota.used >= quota.limit) {

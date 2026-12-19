@@ -572,6 +572,34 @@
 
   <div class="card">
     <div class="card-header"><div>
+      <div class="card-title">Import contacts from CSV</div>
+      <div class="card-sub">your own list, including a Setmore customer export</div>
+    </div></div>
+    <p style="font-size:13px;color:var(--text2);margin:0 0 1rem">Bring in your own customers from a CSV file. Preview first: nothing is saved until you import, and importing sends no email.</p>
+    <div class="cols">
+      <div class="modal-field">
+        <label for="ci-file">CSV file (2 MB max)</label>
+        <input type="file" id="ci-file" accept=".csv,text/csv">
+      </div>
+      <div class="modal-field">
+        <label for="ci-source">File type</label>
+        <select id="ci-source">
+          <option value="">Detect automatically</option>
+          <option value="setmore">Setmore export</option>
+          <option value="generic">Other CSV</option>
+        </select>
+      </div>
+    </div>
+    <button type="button" class="btn" id="ci-preview">Preview</button>
+    <p style="font-size:13px;color:var(--text2);margin:10px 0" id="ci-result"></p>
+    <div class="modal-field">
+      <label style="display:block;font-size:13px;color:var(--text2);margin-bottom:12px;cursor:pointer"><input type="checkbox" id="ci-attest" style="width:auto;padding:0;margin-right:6px;vertical-align:middle"> <span id="ci-attest-text">I confirm these contacts gave my business permission to contact them, or are existing customers of my business, and I am not importing a purchased or rented list.</span></label>
+    </div>
+    <button type="button" class="btn gold" id="ci-commit" disabled>Import contacts</button>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><div>
       <div data-i18n="dash.leads.jobs_title" class="card-title">Your jobs</div>
       <div data-i18n="dash.leads.jobs_sub" class="card-sub">collection history</div>
     </div></div>
@@ -2786,6 +2814,7 @@ document.querySelectorAll('.main-tab').forEach(function(b){
 </script>
 <script src="/js/content.js"></script>
 <script src="/js/auth.js"></script>
+<script src="/js/contact-import.js"></script>
 <script src="/js/drips.js"></script>
 <script src="/js/engagement.js"></script>
 <script src="/js/pr.js"></script>

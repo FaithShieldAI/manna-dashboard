@@ -558,7 +558,7 @@ router.get('/migration-export/:token', requireMigrationToken, (req, res) => {
       'tenant_seed_state',
       'agent_runs', 'morning_reads', 'agent_decisions', 'neon_snapshots',
       'ses_outbox', 'email_dead_list', 'ses_events',
-      'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state'];
+      'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state', 'contact_imports'];
     
     // 2026-11-19: STREAM the export, one row at a time. The old code built
     // the whole 57-table database into one JS object and res.json()'d it,
@@ -2319,7 +2319,7 @@ const RESTORE_ORDER = [
   'ab_affiliate_counts',
   'agent_runs', 'morning_reads', 'agent_decisions', 'neon_snapshots',
   'ses_outbox', 'email_dead_list', 'ses_events',
-  'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state',
+  'ab_sync_state', 'signup_alert_state', 'signup_alert_backstop_state', 'contact_imports',
 ];
 
 router.post('/migration-restore/:token', requireMigrationToken, express.json({ limit: '100mb' }), (req, res) => {
