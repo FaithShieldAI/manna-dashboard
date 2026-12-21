@@ -12,7 +12,7 @@
   d.pool.forEach(function(p){h+='<div>'+esc(p.words)+': found '+p.found+', vetted '+p.vetted+', gated '+esc(p.gated_json)+' <button data-approve="'+p.id+'">Approve</button> <button data-discard="'+p.id+'">Discard</button></div>';});
   el.innerHTML=h;
   function msg(t){var m=document.getElementById('dec-msg');if(m)m.textContent=t;}
-  function send(method,u,b){return fetch(u,{method:method,headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(r.ok&&d.ok!==false){location.reload();return;}
+  function send(method,u,b){return fetch(u,{method:method,headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify(b||{})}).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(r.ok&&d.ok!==false){location.reload();return;}
     if(d.error==='automation_off')msg('Automation is OFF, nothing executed.');
     else msg('That did not go through ('+(d.error||r.status)+'). Nothing was changed.');});}).catch(function(){msg('That did not go through (network). Nothing was changed.');});}
   var add=document.getElementById('dec-add');if(add)add.onclick=function(){send('POST','/api/agents/automation/instructions',{words:document.getElementById('dec-words').value});};
