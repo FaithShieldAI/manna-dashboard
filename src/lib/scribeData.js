@@ -137,9 +137,9 @@ function collectSignals(tdb) {
     }));
   } catch (e) { /* keep [] */ }
   try {
-    signals.goals = tdb.goals().map(g => ({
-      label: g.label, current: g.current_value, goal: g.goal_value,
-      pct: g.goal_value > 0 ? +((100 * g.current_value / g.goal_value).toFixed(1)) : 0,
+    signals.goals = require('./goalValues').presentGoals(tdb).map(g => ({
+      label: g.label, current: g.current, goal: g.goal,
+      pct: g.live_feed ? Math.min(100, g.pct || 0) : null, live_feed: !!g.live_feed,
     }));
   } catch (e) { /* keep [] */ }
 

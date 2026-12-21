@@ -60,7 +60,11 @@ test('chat answers from tenant data: goals + next actions', async () => {
   assert.equal(g.status, 200);
   assert.equal(g.json.ok, true);
   assert.match(g.json.reply, /Newsletter subscribers/);
-  assert.match(g.json.reply, /250/);
+  // goal_key 'subs' has no live feed: stored current_value 250 must
+  // NOT be shown as a measurement (presentGoals current null).
+  assert.match(g.json.reply, /no live feed, target 1,000/);
+  assert.doesNotMatch(g.json.reply, /NaN/);
+  assert.doesNotMatch(g.json.reply, /Newsletter subscribers[^\n]*0%/);
 
   // Mid-setup, "what should I do next?" is a walk-through question (the
   // current step only) — see the walk-through tests below. The marketing

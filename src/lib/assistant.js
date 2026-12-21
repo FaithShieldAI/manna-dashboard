@@ -32,6 +32,7 @@
 
 const sparkClient = require('./sparkClient');
 const functionGuide = require('./functionGuide');
+const { presentGoals } = require('./goalValues');
 const config = require('../config');
 
 const MODEL = process.env.ASSISTANT_MODEL || 'claude-haiku-4-5';
@@ -54,11 +55,12 @@ function buildContext(tdb) {
     };
   } catch (e) { /* keep null */ }
   try {
-    overview.goals = tdb.goals().map(g => ({
-      label: g.label,
-      current: g.current_value,
-      goal: g.goal_value,
-      pct: g.goal_value > 0 ? +(100 * g.current_value / g.goal_value).toFixed(1) : 0,
+    // Same numbers the dashboard shows (presentGoals live values),
+    // pct capped at 100 like the dashboard. Raw seeded current_value
+    // gave Scribe a wrong percent vs the screen (2026-12-20 walk).
+    overview.goals = presentGoals(tdb).map(g => ({
+      label: g.label, current: g.current, goal: g.goal,
+      pct: g.live_feed ? Math.min(100, g.pct || 0) : null, live_feed: !!g.live_feed,
     }));
   } catch (e) { /* keep [] */ }
   let funnels = [];
@@ -135,6 +137,9 @@ Rules:
 - If the data is too thin to answer, say so and suggest what to collect first.
 - You are a marketing advisor, not a general chatbot. Decline off-topic requests briefly.
 - Never mention other customers or reveal anything outside the provided data.
+- Goal percent: use goals[].pct exactly as given; never recompute it. When goals[].live_feed is false, current and pct are null: say "no live feed, target N" and never show NaN or 0%.
+- Setup missing: answer only from onboarding.steps done/missing for THIS account; never a generic setup list.
+- Asked for 3 ideas: give exactly 3 distinct numbered ideas, not a briefing.
 
 ONBOARDING MODE: the CUSTOMER DATA JSON includes an "onboarding" object.
 When onboarding.is_complete is false, your one job is walking the customer
@@ -358,7 +363,7 @@ function insightReply(message, ctx, history = []) {
     if (email.sent > 0 && email.click_rate < 2) {
       actions.push(`Click rate is ${email.click_rate}% — put a single clear CTA above the fold and cut competing links.`);
     }
-    const lagging = (ctx.goals || []).filter(g => g.goal > 0 && (g.current / g.goal) < 0.25);
+    const lagging = (ctx.goals || []).filter(g => g.live_feed !== false && g.current != null && g.goal > 0 && (g.current / g.goal) < 0.25);
     if (lagging.length) {
       actions.push(`"${lagging[0].label}" is at ${((lagging[0].current / lagging[0].goal) * 100).toFixed(1)}% of goal — run a lead-collection job to feed the top of that funnel.`);
     }
@@ -409,7 +414,9 @@ function insightReply(message, ctx, history = []) {
     }
   } else if (wants('goal')) {
     if (!ctx.goals.length) parts.push('No goals set yet — set one and I\'ll track your pace.');
-    else ctx.goals.forEach(g => parts.push(`• ${g.label}: ${Number(g.current).toLocaleString()} / ${Number(g.goal).toLocaleString()} (${g.pct}%)`));
+    else ctx.goals.forEach(g => parts.push(g.live_feed === false || g.current == null
+      ? `• ${g.label}: no live feed, target ${Number(g.goal).toLocaleString()}`
+      : `• ${g.label}: ${Number(g.current).toLocaleString()} / ${Number(g.goal).toLocaleString()} (${g.pct}%)`));
   } else if ((wants('draft') && (wants('where', 'located', 'my draft', 'show', 'list', 'find', 'see', 'waiting', 'approve', 'scribe drafts')))
              || (wants('where', 'located') && historyMentionsDraft)) {
     // "Where are my scribe drafts" (2026-11-22): this branch must sit
@@ -685,8 +692,37 @@ async function fallbackReply(message, ctx, history) {
   return { reply, provider: 'Muse', model: MODEL };
 }
 
+
+// Step 2 weak-answer guards, answered from real data before any model:
+// (a) setup/account missing -> account-specific done/missing, never generic;
+// (b) "3 ideas" -> exactly 3 distinct numbered ideas, never a briefing.
+function deterministicAnswer(message, ctx) {
+  const msg = String(message || '').toLowerCase();
+  const ob = ctx.onboarding;
+  if (/(setup|account|business).*(missing|incomplete|left|not done|still need)|what.*(missing|still need).*(setup|account|business)/.test(msg)) {
+    if (!ob || !Array.isArray(ob.steps) || !ob.steps.length) return { reply: 'I cannot see your setup checklist in the data I have, so I will not guess. Open the Setup page and tell me what it shows.', provider: 'deterministic', model: null };
+    const done = ob.steps.filter(x => x.done).map(x => x.title);
+    const missing = ob.steps.filter(x => !x.done).map(x => x.title);
+    if (!missing.length) return { reply: 'Nothing is missing: every setup step is done (' + done.length + ' of ' + ob.steps.length + '): ' + done.join('; ') + '.', provider: 'deterministic', model: null };
+    return { reply: 'For your account, done: ' + (done.length ? done.join('; ') : 'none yet') + '. Still missing: ' + missing.join('; ') + '. Next one: ' + (ob.next_step ? ob.next_step.title : missing[0]) + '.', provider: 'deterministic', model: null };
+  }
+  if (/\b(3|three)\b[^.]*\b(ideas|suggestions)\b|\bideas\b[^.]*\b(3|three)\b/.test(msg)) {
+    const email = ctx.email || { sent: 0, open_rate: 0, click_rate: 0 };
+    const lagging = (ctx.goals || []).find(g => g.live_feed !== false && g.current != null && g.goal > 0 && g.pct != null && g.pct < 25);
+    const ideas = [
+      lagging ? 'Feed the lagging goal "' + lagging.label + '" (' + lagging.pct + '% of goal): tell Scribe who to collect and approve the job before anything runs.' : 'Tell Scribe who to collect, in plain words, and approve the job it repeats back before anything runs.',
+      email.sent > 0 ? 'Reuse what worked: your all-time open rate is ' + email.open_rate + '%, so test 3 new subject lines on the next send to the same audience.' : 'No sends recorded yet: draft one short welcome email and approve it in the approval list before it leaves.',
+      (ctx.social || []).length ? 'Post one short video on ' + ctx.social[0].platform + ' answering the question your audience asks most, then check clicks before posting more.' : 'Connect one social account, then post one short video answering the question your audience asks most.',
+    ];
+    return { reply: 'Three ideas:\n' + ideas.map((x, i) => (i + 1) + '. ' + x).join('\n'), provider: 'deterministic', model: null };
+  }
+  return null;
+}
+
 async function chat(message, tdb, history = [], client) {
   const ctx = buildContext(tdb);
+  const det = deterministicAnswer(message, ctx);
+  if (det) return det;
   const guided = guideAnswer(message, ctx);
   if (guided) return guided;
   const spark = await sparkReply(message, ctx, history, client);
@@ -710,7 +746,9 @@ async function chat(message, tdb, history = [], client) {
  */
 async function chatStream(message, tdb, history = [], client, emit) {
   const ctx = buildContext(tdb);
+  const det = deterministicAnswer(message, ctx);
   const send = async (evt) => { if (typeof emit === 'function') await emit(evt); };
+  if (det) { await send({ type: 'delta', text: det.reply }); await send({ type: 'done', ok: true, reply: det.reply, provider: det.provider, model: null }); return det; }
   const guided = guideAnswer(message, ctx);
   if (guided) {
     await send({ type: 'delta', text: guided.reply });
@@ -748,4 +786,4 @@ function status() {
   };
 }
 
-module.exports = { buildContext, insightReply, chat, chatStream, status, SYSTEM_PROMPT, sparkReply, sparkReplyStream, guideAnswer, chatModel };
+module.exports = { buildContext, insightReply, chat, chatStream, status, SYSTEM_PROMPT, sparkReply, sparkReplyStream, guideAnswer, chatModel, deterministicAnswer };
