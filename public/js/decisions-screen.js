@@ -13,6 +13,7 @@
   if(!d.pool.length)h+='<p>No pool items waiting.</p>';
   d.pool.forEach(function(p){h+='<div>'+esc(p.words)+': found '+p.found+', vetted '+p.vetted+', gated '+esc(p.gated_json)+' <button data-approve="'+p.id+'">Approve</button> <button data-discard="'+p.id+'">Discard</button></div>';});
   el.innerHTML=h;
+  fetch('/api/agents/automation/scribe/preferences').then(function(r){return r.json();}).then(function(d){if(!d.ok||!d.preferences)return;var p=d.preferences;var map={'pref-platforms':p.platforms,'pref-tone':p.tone,'pref-frequency':p.frequency,'pref-time':p.time_of_day};Object.keys(map).forEach(function(id){var i=document.getElementById(id);if(i)i.value=map[id]||'';});}).catch(function(){});
   function msg(t){var m=document.getElementById('dec-msg');if(m)m.textContent=t;}
   function send(method,u,b){return fetch(u,{method:method,headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify(b||{})}).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(r.ok&&d.ok!==false){location.reload();return;}
     if(d.error==='automation_off')msg('Automation is OFF, nothing executed.');
