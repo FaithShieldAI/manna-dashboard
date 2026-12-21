@@ -17,8 +17,8 @@
     else msg('That did not go through ('+(d.error||r.status)+'). Nothing was changed.');});}).catch(function(){msg('That did not go through (network). Nothing was changed.');});}
   var add=document.getElementById('dec-add');if(add)add.onclick=function(){send('POST','/api/agents/automation/instructions',{words:document.getElementById('dec-words').value});};
   el.querySelectorAll('[data-pause]').forEach(function(b){b.onclick=function(){send('PATCH','/api/agents/automation/instructions/'+b.dataset.pause,{status:'paused'});};});
-  el.querySelectorAll('[data-remove]').forEach(function(b){b.onclick=function(){if(confirm('Remove this instruction?'))send('PATCH','/api/agents/automation/instructions/'+b.dataset.remove,{status:'removed'});};});
+  el.querySelectorAll('[data-remove]').forEach(function(b){b.onclick=function(){if(b.dataset.armed){send('PATCH','/api/agents/automation/instructions/'+b.dataset.remove,{status:'removed'});}else{b.dataset.armed='1';b.textContent='Sure? Click again to remove';msg('Click Remove again to confirm. Nothing removed yet.');}};});
   el.querySelectorAll('[data-approve]').forEach(function(b){b.onclick=function(){send('POST','/api/agents/automation/pool/'+b.dataset.approve+'/approve',{});};});
-  el.querySelectorAll('[data-discard]').forEach(function(b){b.onclick=function(){if(confirm('Discard whole pool item?'))send('POST','/api/agents/automation/pool/'+b.dataset.discard+'/discard',{});};});
+  el.querySelectorAll('[data-discard]').forEach(function(b){b.onclick=function(){if(b.dataset.armed){send('POST','/api/agents/automation/pool/'+b.dataset.discard+'/discard',{});}else{b.dataset.armed='1';b.textContent='Sure? Click again to discard';msg('Click Discard again to confirm. Nothing discarded yet.');}};});
  }).catch(function(){el.textContent='Decisions unavailable.';});
 })();
