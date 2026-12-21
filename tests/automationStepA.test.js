@@ -1,0 +1,32 @@
+'use strict';const{test}=require('node:test');const assert=require('node:assert/strict');const{DatabaseSync}=require('node:sqlite');const fs=require('fs');const path=require('path');
+const A=require('../src/lib/agents/automationStepA');
+function db(){const d=new DatabaseSync(':memory:');d.exec(fs.readFileSync(path.join(__dirname,'../migrations/053_automation_step_a.sql'),'utf8'));return d;}
+test('kill switches off by default, defaults marked',()=>{assert.deepEqual(A.switches({}),{master:false,collect:false,enrich:false,social:false});const s=A.settings(db(),1);assert.equal(s.daily_ceiling,250);assert.equal(s.ai_spend_cap,'TBD');assert.equal(s.weekdays_only,true);assert.equal(s.contact_type,'none');});
+test('instruction stored exact, paused, edit versions and pauses',()=>{const d=db();const i=A.addInstruction(d,1,'collect influencers');assert.equal(i.words,'collect influencers');assert.equal(i.status,'paused');const e=A.setInstruction(d,1,i.id,null,'collect pastors');assert.equal(e.version,2);assert.equal(e.status,'paused');});
+test('pool approve blocked off, executes once on, discard separate',()=>{const d=db();const i=A.addInstruction(d,1,'x');const p=d.prepare("INSERT INTO automation_pool_items(tenant_id,instruction_id,found,vetted) VALUES(1,?,25,20)").run(i.id);
+ assert.equal(A.decidePool(d,1,p.lastInsertRowid,'kept',{}).error,'automation_off');
+ assert.equal(A.decidePool(d,1,p.lastInsertRowid,'kept',{MANNA_AUTOMATION:'1'}).ok,true);
+ assert.equal(A.decidePool(d,1,p.lastInsertRowid,'kept',{MANNA_AUTOMATION:'1'}).ok,false);});
+
+test('non-house admin gets 403 house_only, house passes',()=>{const gate=A.houseOnly(1);
+ let code=null,body=null;const res={status(c){code=c;return this;},json(b){body=b;return this;}};
+ let next=false;gate({tenant:{id:2},user:{role:'admin'}},res,()=>{next=true;});
+ assert.equal(code,403);assert.equal(body.error,'house_only');assert.equal(next,false);
+ next=false;gate({tenant:{id:1},user:{role:'admin'}},res,()=>{next=true;});assert.equal(next,true);
+ code=null;gate({},res,()=>{});assert.equal(code,403);});
+test('pause and remove via setInstruction, removed hidden from list',()=>{const d=db();const i=A.addInstruction(d,1,'collect influencers');
+ assert.equal(A.setInstruction(d,1,i.id,'paused').status,'paused');
+ assert.equal(A.setInstruction(d,1,i.id,'removed').status,'removed');
+ assert.equal(A.list(d,1).instructions.length,0);});
+test('spend cap null means do not run, never unlimited',()=>{assert.equal(A.spendCapAllowsRun({ai_spend_cap_cents:null}),false);
+ assert.equal(A.spendCapAllowsRun({ai_spend_cap_cents:0}),false);
+ assert.equal(A.spendCapAllowsRun({ai_spend_cap_cents:500}),true);});
+test('screen wires pause/remove and shows OFF message, no silent reload',()=>{const src=fs.readFileSync(path.join(__dirname,'../public/js/decisions-screen.js'),'utf8');
+ assert.match(src,/data-pause/);assert.match(src,/status:'paused'/);
+ assert.match(src,/data-remove/);assert.match(src,/status:'removed'/);
+ assert.match(src,/Automation is OFF, nothing executed\./);
+ assert.match(src,/dec-msg/);});
+test('agents.js gate order: houseOnly before admin, mount after both',()=>{const src=fs.readFileSync(path.join(__dirname,'../src/routes/agents.js'),'utf8');
+ const h=src.indexOf('router.use(houseOnly);'),a=src.indexOf("router.use(requireRole('admin'));"),m=src.indexOf("router.use('/automation'");
+ assert.ok(h>-1&&a>h&&m>a,'house gate, then admin, then automation mount');
+ assert.match(src,/req\.tenant\.id !== agents\.HOUSE_TENANT_ID/);});

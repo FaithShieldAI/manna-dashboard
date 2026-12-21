@@ -60,6 +60,7 @@ router.use(houseOnly);
 // The read carries signup names and emails and the decision list is
 // Michael's to close: owner/admin only, a house-tenant viewer is out.
 router.use(requireRole('admin'));
+router.use('/automation', require('./automationStepA')); // Step A
 
 router.get('/morning-read', (req, res) => {
   try {
