@@ -2741,6 +2741,14 @@ function loadBilling(){
         + billingUsageBar(MannaI18n.t('dash.js.billing.usage_emails'), j.usage.emails_sent_this_month, j.limits.emails_per_month)
         + (j.seats ? billingUsageBar(MannaI18n.t('dash.js.billing.usage_seats'), j.seats.used, j.seats.total) : '')
         + '</div>';
+      if (j.video_pack && j.video_pack.eligible && j.video_pack.pool) {
+        html += '<div class="card" style="margin-bottom:1rem"><div class="card-header"><div>'
+          + '<div class="card-title">Video minutes</div>'
+          + '<div class="card-sub">' + j.video_pack.pool.remaining_minutes + ' of '
+          + j.video_pack.pool.total_minutes + ' minutes left this month</div></div></div>'
+          + '<button class="btn gold" id="video-pack-buy">Buy 10 more minutes — $50</button>'
+          + '<div id="video-pack-note" style="font-size:12px;margin-top:8px"></div></div>';
+      }
       /* plans — rendered from the server's PUBLIC_PLANS (src/lib/plans.js),
          never hardcoded, so the UI can't drift from real pricing */
       var plans = (j.plans && j.plans.length) ? j.plans : [
@@ -2790,6 +2798,20 @@ function loadBilling(){
         badge.style.display = '';
         badge.textContent = j.plan_name;
       }
+      var vpb = document.getElementById('video-pack-buy');
+      if (vpb) vpb.addEventListener('click', function(){
+        vpb.disabled = true;
+        fetch(API_BASE + '/api/billing/video-pack/checkout', {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
+          body: '{}'
+        }).then(function(r){ return r.json(); }).then(function(x){
+          if (x && x.ok && x.url) { window.location.href = x.url; return; }
+          var n = document.getElementById('video-pack-note');
+          if (n) n.textContent = (x && x.note) || 'Video packs are paused right now. Please try again later.';
+          vpb.disabled = false;
+        }).catch(function(){ vpb.disabled = false; });
+      });
       /* wire request buttons */
       Array.prototype.forEach.call(body.querySelectorAll('.billing-req'), function(btn){
         btn.addEventListener('click', function(){

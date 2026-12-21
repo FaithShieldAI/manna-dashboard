@@ -165,22 +165,25 @@ test('job lifecycle: processing -> completed with provider URL via poll-on-read'
   assert.ok(second.json.job.finished_at);
 });
 
-test('heavy10 paid: 10/month cap with purchase-prompt contract', async () => {
+test('heavy10 paid: 10-minute monthly pool cap (2026-12-21 packs)', async () => {
   useMock();
   const c = await register('vid-heavy@example.org', 'heavy10');
   setActive('vid-heavy@example.org');
+  // Short scripts reserve ~0.1 min each: count alone no longer caps.
   for (let i = 0; i < 10; i++) {
     const r = await c.post('/api/videos/jobs', SCRIPT);
     assert.equal(r.status, 201, JSON.stringify(r.json));
   }
+  const tid = db.prepare('SELECT tenant_id FROM users WHERE email=?')
+    .get('vid-heavy@example.org').tenant_id;
+  db.prepare(`INSERT INTO video_jobs (tenant_id, script, avatar_key, voice_key, status, duration_s)
+    VALUES (?,?,?,?, 'completed', 600)`).run(tid, 'x'.repeat(800), 'a', 'v');
   const over = await c.post('/api/videos/jobs', SCRIPT);
   assert.equal(over.status, 403);
   assert.equal(over.json.error, 'video_limit_reached');
   assert.equal(over.json.upgrade_required, true);
   assert.equal(over.json.limit_name, 'videos');
   assert.equal(over.json.trial, false);
-  assert.equal(over.json.limit, 10);
-  assert.equal(over.json.used, 10);
 });
 
 test('starter paid: video feature refused with purchase-prompt contract', async () => {

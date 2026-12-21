@@ -4,7 +4,8 @@
  function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
  fetch('/api/agents/automation').then(function(r){return r.json();}).then(function(d){
   var tab=document.getElementById('tab-decisions');if(tab&&d.ok)tab.style.display='';if(!d.ok){el.textContent='Decisions unavailable.';return;}
-  var h='<h2>Decisions</h2><p id="dec-msg" role="alert"></p><p>Automation '+(d.switches.master?'ON':'OFF (kill switch)')+' · Daily ceiling '+d.settings.daily_ceiling+' (default, confirm) · AI spend cap TBD · Contact type: '+d.settings.contact_type+' (none = nobody contacted, Michael to choose) · '+(d.settings.weekdays_only?'Weekdays only, Pacific time (default, confirm)':'Every day')+'</p>';
+  var h='<h2>Decisions</h2><div id="heygen-wallet-banner" role="alert" style="display:none;border:2px solid #c0392b;padding:10px;margin:8px 0;font-weight:bold"></div>';
+  h+='<p id="dec-msg" role="alert"></p><p>Automation '+(d.switches.master?'ON':'OFF (kill switch)')+' · Daily ceiling '+d.settings.daily_ceiling+' (default, confirm) · AI spend cap TBD · Contact type: '+d.settings.contact_type+' (none = nobody contacted, Michael to choose) · '+(d.settings.weekdays_only?'Weekdays only, Pacific time (default, confirm)':'Every day')+'</p>';
   h+='<h3>Tell Scribe who to collect</h3><input id="scribe-words" placeholder="faith-based influencers, all sizes"><button id="scribe-ask">Ask Scribe</button><p id="scribe-repeat"></p><button id="scribe-yes" style="display:none">Yes, start this job</button><button id="scribe-no" style="display:none">Not yet</button>';
   h+='<h3>Daily collection</h3><p id="collect-status">Collection status loading.</p><input id="set-ceiling" placeholder="daily ceiling, 250 default"><input id="set-cap" placeholder="AI spend limit dollars per day, blank = do not run"><label><input type="checkbox" id="set-weekdays"> Weekdays only (Pacific time)</label><button id="set-save">Save collection settings</button><button id="first-run-ok">Michael OK: first run may go</button>';
   h+='<h3>Posting preferences</h3><input id="pref-platforms" placeholder="platforms"><input id="pref-tone" placeholder="tone"><input id="pref-frequency" placeholder="how often"><input id="pref-time" placeholder="time of day"><button id="pref-save">Save preferences</button>';
@@ -14,6 +15,13 @@
   if(!d.pool.length)h+='<p>No pool items waiting.</p>';
   d.pool.forEach(function(p){h+='<div>'+esc(p.words)+': found '+p.found+', vetted '+p.vetted+', gated '+esc(p.gated_json)+' <button data-approve="'+p.id+'">Approve</button> <button data-discard="'+p.id+'">Discard</button></div>';});
   el.innerHTML=h;
+  fetch('/api/videos/wallet-status').then(function(r){return r.json();}).then(function(w){
+    var b=document.getElementById('heygen-wallet-banner');if(!b||!w.ok)return;
+    if(w.wallet.low){b.style.display='';
+      b.textContent=w.wallet.known
+        ? 'HeyGen wallet LOW: $'+Number(w.wallet.balance_usd).toFixed(2)+' left (alarm under $'+w.wallet.threshold_usd+'). Video pack sales are blocked. Top up the HeyGen wallet yourself; nothing was emailed or auto-reloaded.'
+        : 'HeyGen wallet balance could not be read ('+w.wallet.reason+'). Video pack sales are blocked until it reads OK. Check the HeyGen wallet yourself; nothing was emailed or auto-reloaded.';}
+  }).catch(function(){});
   fetch('/api/agents/automation/scribe/preferences').then(function(r){return r.json();}).then(function(d){if(!d.ok||!d.preferences)return;var p=d.preferences;var map={'pref-platforms':p.platforms,'pref-tone':p.tone,'pref-frequency':p.frequency,'pref-time':p.time_of_day};Object.keys(map).forEach(function(id){var i=document.getElementById(id);if(i)i.value=map[id]||'';});}).catch(function(){});
   function msg(t){var m=document.getElementById('dec-msg');if(m)m.textContent=t;}
   function send(method,u,b){return fetch(u,{method:method,headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},body:JSON.stringify(b||{})}).then(function(r){return r.json().catch(function(){return{};}).then(function(d){if(r.ok&&d.ok!==false){location.reload();return;}

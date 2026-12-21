@@ -30,6 +30,7 @@
  */
 const stripeLib = require('../lib/stripe');
 const seatsLib = require('../lib/seats');
+const videoPacks = require('../lib/videoPacks');
 const { db } = require('../db');
 
 /** Stripe subscription status -> our tenant subscription_status enum. */
@@ -114,6 +115,21 @@ async function webhookHandler(req, res) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object;
+        // One-time video pack: credit minutes, touch NOTHING else
+        // (no plan/subscription change). Idempotent by session id.
+        if (session.metadata && session.metadata.kind === 'video_pack_10min') {
+          const tid = Number(session.metadata.tenant_id);
+          const paid = session.payment_status === 'paid'
+            || session.status === 'complete';
+          if (tid && paid) {
+            videoPacks.creditPack(db, {
+              tenantId: tid, sessionId: session.id,
+              monthKey: session.metadata.month_key || undefined,
+              amountCents: session.amount_total || undefined,
+            });
+          }
+          break;
+        }
         // Expand the subscription to get price + status in one object.
         let subscription = null;
         if (session.subscription) {

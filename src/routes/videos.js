@@ -43,6 +43,8 @@ const rateLimit = require('express-rate-limit');
 const { ipKeyGenerator } = require('express-rate-limit');
 const { getPlan, hasFeature, currentMonthKey } = require('../lib/plans');
 const videogen = require('../lib/videogen');
+const videoPacks = require('../lib/videoPacks');
+const { db } = require('../db');
 
 const router = express.Router();
 
@@ -103,9 +105,13 @@ function videoEntitlement(req) {
   }
   const limit = plan.videos_per_month != null ? plan.videos_per_month : null;
   const used = req.tdb.countVideoJobs(monthStartIso());
+  // Heavy plans: minute pool is the cap (10/30 min + paid packs).
+  const pool = videoPacks.eligiblePlan(plan.key)
+    ? videoPacks.poolState(db, req.tenant.id, plan.key) : null;
   return {
     trial: false, plan: plan.key, feature: true, period: 'month',
     limit, used, remaining: limit == null ? null : Math.max(0, limit - used),
+    pool,
   };
 }
 
@@ -148,6 +154,17 @@ async function refreshAll(req, rows) {
 }
 
 // ---------------------------------------------------------------------------
+// House admin only: HeyGen wallet low-balance banner data. No email
+// is sent and the wallet/auto-reload are never touched here.
+router.get('/wallet-status', async (req, res) => {
+  const role = req.user && req.user.role;
+  if (!req.tenant || req.tenant.id !== 1 || (role !== 'admin' && role !== 'owner')) {
+    return res.status(403).json({ ok: false, error: 'house_admin_only' });
+  }
+  const w = await videoPacks.walletStatus();
+  res.json({ ok: true, wallet: w, pack_sale_blocked: w.low });
+});
+
 router.get('/catalogue', (req, res) => {
   const cat = videogen.getCatalogue();
   res.json({
@@ -226,7 +243,9 @@ router.post('/jobs', createLimiter, async (req, res) => {
       note: 'Video generation is a Pro-and-up feature.',
     });
   }
-  if (ent.limit != null && ent.used >= ent.limit) {
+  const poolExhausted = ent.pool
+    && ent.pool.remaining_minutes < videoPacks.estimateScriptMinutes(script);
+  if (poolExhausted || (!ent.pool && ent.limit != null && ent.used >= ent.limit)) {
     return res.status(403).json({
       ok: false,
       error: ent.trial ? 'trial_video_limit_reached' : 'video_limit_reached',
@@ -239,7 +258,9 @@ router.post('/jobs', createLimiter, async (req, res) => {
       remaining: 0,
       note: ent.trial
         ? 'Your free trial includes 5 videos. Choose a paid plan to keep creating.'
-        : 'Upgrade your plan to create more videos this month.',
+        : ent.pool
+          ? 'Your video minutes for this month are used up. Buy a 10-minute pack to keep creating.'
+          : 'Upgrade your plan to create more videos this month.',
     });
   }
 

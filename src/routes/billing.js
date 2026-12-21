@@ -43,6 +43,7 @@ const { currentMonthKey } = require('../lib/plans');
 const mailer = require('../lib/mailer');
 const stripeLib = require('../lib/stripe');
 const seatsLib = require('../lib/seats');
+const videoPacks = require('../lib/videoPacks');
 const { requireRole } = require('../middleware/auth');
 const { db } = require('../db');
 
@@ -105,6 +106,14 @@ router.get('/', (req, res) => {
     },
     // Seats: included (owner's login) + purchased extras vs logins in use.
     seats: seatsLib.getSeatState(req.tenant.id),
+    video_pack: {
+      eligible: videoPacks.eligiblePlan(plan.key)
+        && req.tenant.subscription_status === 'active',
+      minutes: videoPacks.PACK_MINUTES,
+      price_cents: videoPacks.PACK_PRICE_CENTS,
+      pool: videoPacks.eligiblePlan(plan.key)
+        ? videoPacks.poolState(db, req.tenant.id, plan.key) : null,
+    },
     email_delivery: mailer.isSesConfigured()
       ? { provider: 'ses', from: require('../config').sesFromEmail }
       : { provider: 'stub', note: 'Set AWS keys + SES_FROM_EMAIL to send real email.' },
@@ -205,6 +214,51 @@ router.post('/portal', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Video minute pack — one-time $50 for 10 minutes, Heavy 10/30 only.
+// Blocked while the HeyGen wallet is low or unreadable (fail closed):
+// never sell minutes we may not be able to render. Owner/admin only.
+// ---------------------------------------------------------------------------
+router.post('/video-pack/checkout', requireRole('admin'), async (req, res) => {
+  try {
+    if (!videoPacks.eligiblePlan(req.tenant.plan)
+        || req.tenant.subscription_status !== 'active') {
+      return res.status(403).json({ ok: false, error: 'video_pack_not_eligible',
+        note: 'Video packs are for Heavy 10 and Heavy 30 plans.' });
+    }
+    const wallet = await videoPacks.walletStatus();
+    if (wallet.low) {
+      return res.status(503).json({ ok: false, error: 'video_pack_unavailable',
+        note: 'Video packs are paused right now. Please try again later.' });
+    }
+    const stripe = stripeLib.getStripe();
+    if (!stripe) return res.status(503).json({ ok: false, error: 'stripe_not_configured' });
+    const row = db.prepare(
+      'SELECT stripe_customer_id FROM tenants WHERE id = ?').get(req.tenant.id);
+    const { billing } = billingUrls();
+    const priceId = process.env.STRIPE_PRICE_VIDEO_PACK_10MIN || null;
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      line_items: [priceId
+        ? { price: priceId, quantity: 1 }
+        : { quantity: 1, price_data: {
+            currency: 'usd', unit_amount: videoPacks.PACK_PRICE_CENTS,
+            product_data: { name: 'Manna video pack — 10 minutes' } } }],
+      payment_method_types: ['card'],
+      success_url: billing + '?checkout=video-pack-success',
+      cancel_url: billing + '?checkout=cancelled',
+      metadata: { tenant_id: String(req.tenant.id), kind: 'video_pack_10min',
+        month_key: currentMonthKey() },
+      ...(row && row.stripe_customer_id
+        ? { customer: row.stripe_customer_id }
+        : { customer_email: req.user.email || undefined }),
+    });
+    res.json({ ok: true, url: session.url });
+  } catch (e) {
+    console.error('[billing/video-pack]', e.message);
+    res.status(500).json({ ok: false, error: 'checkout_failed' });
+  }
+});
+
 // Seats — buy more, or set the total. Owner/admin only.
 // ---------------------------------------------------------------------------
 const MAX_SEATS_PER_CALL = 50;
