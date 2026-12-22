@@ -23,6 +23,7 @@
 const A = require('./automationStepA');
 const C = require('./collectorStep3');
 const T = require('./tenantAgentsStep7');
+const M = require('./aiMetering');
 const HOUSE = 1;
 // Michael Dec 22, 2026: pro/influencer/agency = Heavy 10 (3/day).
 const TIER_LIMITS = { starter: 0, heavy10: 3, heavy30: 6, pro: 3, influencer: 3, agency: 3 };
@@ -158,7 +159,11 @@ function spentTodayCents(db, t, day) {
       total += r.c; unmetered += r.u;
     } catch (e) { /* lane table absent in some trees */ }
   }
-  return { cents: total, unmetered_runs: unmetered };
+  let costUnknown = 0;
+  try {
+    costUnknown = db.prepare('SELECT COALESCE(SUM(CASE WHEN cost_known=0 THEN 1 ELSE 0 END),0) u FROM automation_social_runs WHERE tenant_id=? AND run_day=?').get(t, day).u;
+  } catch (e) { /* pre-061 tree */ }
+  return { cents: total, unmetered_runs: unmetered, cost_unknown_runs: costUnknown };
 }
 // Text normalization for the post-check only (the pooled draft body
 // is never rewritten). NFKC folds fullwidth letters/digits and
@@ -311,16 +316,28 @@ function validateDraft(body, program) {
   }
   return { ok: true, text };
 }
-// Default drafter: Scribe's model path (sparkClient). It returns text
-// only and discards provider usage, so the run is honestly UNMETERED:
-// tokens/cost unknown, never reported as $0. A draftFn seam may
-// return real usage, which is then recorded as metered.
+// Default drafter: Scribe's model path (sparkClient), metered
+// since the 2026-12-22 metering prep: chatCompletionWithUsage
+// returns the provider's real token counts and model name, which
+// aiMetering records per tenant. Dollar cost is computed only
+// from priced config with a stated source; without it cost is
+// unknown, never $0, and the call-count limit binds. If an older
+// client without the usage call is ever wired in, the run is
+// honestly unmetered. Same prompt, model, temperature as before.
 async function defaultDraft(program, platform, prefs) {
   const spark = require('../sparkClient');
   const config = require('../config');
   const p = buildPrompt(program, platform, prefs);
-  const text = await spark.chatCompletion({ system: p.system, user: p.user,
-    maxTokens: 400, temperature: 0.5, model: config.sparkChatModel || undefined });
+  const args = { system: p.system, user: p.user,
+    maxTokens: 400, temperature: 0.5, model: config.sparkChatModel || undefined };
+  if (typeof spark.chatCompletionWithUsage === 'function') {
+    const r = await spark.chatCompletionWithUsage(args);
+    return { text: r.text,
+      usage: r.usage ? { tokens_in: r.usage.tokens_in,
+        tokens_out: r.usage.tokens_out, ai_model: r.ai_model } : null,
+      ai_model: r.ai_model };
+  }
+  const text = await spark.chatCompletion(args);
   return { text, usage: null, ai_model: config.sparkChatModel || config.sparkModel };
 }
 const inFlight = new Set();
@@ -349,21 +366,28 @@ async function runSocialInner(db, t, opts = {}) {
   if (!count) { audit(db, t, 'social_skipped', 'frequency_zero'); return { ran: false, reason: 'frequency_zero', drafted: 0 }; }
   const draftFn = opts.draftFn || defaultDraft;
   const gated = {}; const rows = [];
-  let tokensIn = 0; let tokensOut = 0; let cost = 0; let metered = true; let model = null;
+  let tokensIn = 0; let tokensOut = 0; let cost = 0; let metered = true;
+  let costKnown = true; let calls = 0; let model = null;
   const bump = k => { gated[k] = (gated[k] || 0) + 1; };
   for (let i = 0; i < count; i++) {
+    // Cap with real numbers: once known spend today (every lane,
+    // this tenant only) plus this run reaches the tenant's dollar
+    // cap, no further model call is made. When cost is unknown
+    // this cannot bind, and the tier call-count limit (count,
+    // capped at Heavy10 3 / Heavy30 and house 6) is the limit.
+    if (costKnown && spent.cents + cost >= g.settings.ai_spend_cap_cents) {
+      bump('spend_cap_reached'); break;
+    }
     const platform = g.platforms[i % g.platforms.length];
     let out;
+    calls++;
     try { out = await draftFn(g.program, platform, g.prefs); }
-    catch (e) { bump('draft_failed'); metered = false; continue; }
-    const u = out && out.usage ? out.usage : null;
-    if (u && u.metered) {
-      tokensIn += u.tokens_in | 0; tokensOut += u.tokens_out | 0;
-      cost += u.ai_cost_cents | 0; model = model || u.ai_model || null;
-    } else {
-      metered = false; // any unmetered draft makes the run unmetered
-      model = model || (out && out.ai_model) || (u && u.ai_model) || null;
-    }
+    catch (e) { bump('draft_failed'); metered = false; costKnown = false; continue; }
+    const u = M.normalizeUsage(out, env);
+    tokensIn += u.tokens_in; tokensOut += u.tokens_out;
+    if (!u.metered) metered = false; // any unmetered call taints the run
+    if (u.cost_known) cost += u.ai_cost_cents; else costKnown = false;
+    model = model || u.ai_model || null;
     const v = validateDraft(out && out.text, g.program);
     if (!v.ok) { bump(v.reason); continue; }
     rows.push({ platform, body: v.text });
@@ -374,9 +398,10 @@ async function runSocialInner(db, t, opts = {}) {
       db.prepare('INSERT INTO automation_social_drafts(tenant_id,program,platform,body,run_day) VALUES(?,?,?,?,?)')
         .run(t, g.program.key, r.platform, r.body, day);
     }
-    db.prepare('INSERT INTO automation_social_runs(tenant_id,run_day,drafted,gated_json,tokens_in,tokens_out,ai_model,ai_cost_cents,metered) VALUES(?,?,?,?,?,?,?,?,?)')
+    db.prepare('INSERT INTO automation_social_runs(tenant_id,run_day,drafted,gated_json,tokens_in,tokens_out,ai_model,ai_cost_cents,metered,calls,cost_known) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
       .run(t, day, rows.length, JSON.stringify(gated), tokensIn, tokensOut,
-        model ? String(model).slice(0, 80) : null, cost, metered ? 1 : 0);
+        model ? String(model).slice(0, 80) : null, costKnown ? cost : 0,
+        metered ? 1 : 0, calls, costKnown ? 1 : 0);
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch (e2) {}
@@ -385,11 +410,21 @@ async function runSocialInner(db, t, opts = {}) {
   }
   audit(db, t, 'social_daily', 'drafted=' + rows.length +
     ' gated=' + Object.values(gated).reduce((a, b) => a + b, 0) +
-    ' tokens=' + (tokensIn + tokensOut) + ' ai_cents=' + cost +
-    ' metered=' + (metered ? 1 : 0));
-  return { ran: true, day, drafted: rows.length, gated,
+    ' calls=' + calls + ' tokens=' + (tokensIn + tokensOut) +
+    ' ai_cents=' + (costKnown ? cost : 'unknown') +
+    ' metered=' + (metered ? 1 : 0) + ' cost_known=' + (costKnown ? 1 : 0));
+  return { ran: true, day, drafted: rows.length, gated, calls,
     tokens_in: tokensIn, tokens_out: tokensOut, ai_model: model,
-    ai_cost_cents: cost, metered, posted: 0 };
+    ai_cost_cents: costKnown ? cost : null, cost_known: costKnown,
+    metered, posted: 0 };
+}
+function todayMetering(db, t, day) {
+  try {
+    return db.prepare('SELECT COALESCE(SUM(tokens_in),0) tokens_in,COALESCE(SUM(tokens_out),0) tokens_out,COALESCE(SUM(ai_cost_cents),0) ai_cost_cents,COALESCE(SUM(calls),0) calls,COALESCE(SUM(CASE WHEN metered=0 THEN 1 ELSE 0 END),0) unmetered_runs,COALESCE(SUM(CASE WHEN cost_known=0 THEN 1 ELSE 0 END),0) cost_unknown_runs FROM automation_social_runs WHERE tenant_id=? AND run_day=?').get(t, day);
+  } catch (e) { // pre-061 tree: calls/cost_known not there yet
+    const r = db.prepare('SELECT COALESCE(SUM(tokens_in),0) tokens_in,COALESCE(SUM(tokens_out),0) tokens_out,COALESCE(SUM(ai_cost_cents),0) ai_cost_cents,COALESCE(SUM(CASE WHEN metered=0 THEN 1 ELSE 0 END),0) unmetered_runs FROM automation_social_runs WHERE tenant_id=? AND run_day=?').get(t, day);
+    return { ...r, calls: 0, cost_unknown_runs: r.unmetered_runs };
+  }
 }
 function listDrafts(db, t, status) {
   const st = ['pooled', 'approved_queued', 'discarded'].includes(status) ? status : 'pooled';
@@ -417,7 +452,9 @@ function status(db, t, env = process.env, now = new Date(), opts = {}) {
       weekdays_only: !!s.weekdays_only, social_first_run_ok: !!s.social_first_run_ok_at },
     drafted_today: db.prepare('SELECT COALESCE(SUM(drafted),0) n FROM automation_social_runs WHERE tenant_id=? AND run_day=?').get(t, day).n,
     waiting: db.prepare("SELECT COUNT(*) n FROM automation_social_drafts WHERE tenant_id=? AND status='pooled'").get(t).n,
-    today_metering: db.prepare('SELECT COALESCE(SUM(tokens_in),0) tokens_in,COALESCE(SUM(tokens_out),0) tokens_out,COALESCE(SUM(ai_cost_cents),0) ai_cost_cents,COALESCE(SUM(CASE WHEN metered=0 THEN 1 ELSE 0 END),0) unmetered_runs FROM automation_social_runs WHERE tenant_id=? AND run_day=?').get(t, day),
+    today_metering: todayMetering(db, t, day),
+    metering_label: M.meteringLabel(todayMetering(db, t, day), env),
+    price_configured: !!M.priceConfig(env),
     note: 'Drafts only. Nothing posts.',
   };
 }

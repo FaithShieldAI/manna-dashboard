@@ -93,7 +93,7 @@ function assertUsable({ user }) {
  * `model` and `timeoutMs` are per-call overrides; defaults preserve the
  * original behavior exactly (config.sparkModel, 150s cap chain).
  */
-async function chatCompletion({ system, user, maxTokens = 1500, temperature = 0.3, model, timeoutMs } = {}) {
+async function chatCompletionWithUsage({ system, user, maxTokens = 1500, temperature = 0.3, model, timeoutMs } = {}) {
   assertUsable({ user });
 
   const ctl = new AbortController();
@@ -134,7 +134,22 @@ async function chatCompletion({ system, user, maxTokens = 1500, temperature = 0.
   if (typeof content !== 'string' || !content.trim()) {
     throw new SparkError('spark_bad_response', 'Spark API returned no message content.');
   }
-  return content;
+  // Real provider usage for metering (2026-12-22). Absent or
+  // malformed usage stays null: unmetered, never dressed as zero.
+  const u = j && j.usage ? j.usage : null;
+  const usage = u && Number.isFinite(Number(u.prompt_tokens)) &&
+    Number.isFinite(Number(u.completion_tokens))
+    ? { tokens_in: Math.max(0, Math.floor(Number(u.prompt_tokens))),
+        tokens_out: Math.max(0, Math.floor(Number(u.completion_tokens))) }
+    : null;
+  return { text: content, usage,
+    ai_model: (j && typeof j.model === 'string' && j.model) || model || config.sparkModel };
+}
+
+/** Original contract, unchanged: content string only. */
+async function chatCompletion(args = {}) {
+  const r = await chatCompletionWithUsage(args);
+  return r.text;
 }
 
 /**
@@ -244,6 +259,7 @@ async function chatCompletionStream({ system, user, maxTokens = 1500, temperatur
 // The declaration rides on the functions themselves so the injected-client seam
 // in scribe.analyze() reads it the same way it reads any client's.
 chatCompletion.transport = TRANSPORT;
+chatCompletionWithUsage.transport = TRANSPORT;
 chatCompletionStream.transport = TRANSPORT;
 
-module.exports = { chatCompletion, chatCompletionStream, isConfigured, SparkError, TRANSPORT };
+module.exports = { chatCompletion, chatCompletionWithUsage, chatCompletionStream, isConfigured, SparkError, TRANSPORT };

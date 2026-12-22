@@ -12,7 +12,7 @@ function db() {
   for (const m of ['053_automation_step_a.sql', '054_scribe_front_door.sql',
     '055_collector_step3.sql', '057_enrichment_step4.sql',
     '058_social_drafts_step5.sql', '059_approval_list_step6.sql',
-    '060_open_all_customers_step7.sql']) {
+    '060_open_all_customers_step7.sql', '061_social_metering.sql']) {
     d.exec(fs.readFileSync(path.join(root, 'migrations', m), 'utf8'));
   }
   d.exec("CREATE TABLE tenants(id INTEGER PRIMARY KEY, plan TEXT)");
@@ -270,7 +270,7 @@ test('real CSRF + router per tenant; house-only surfaces stay house-only', async
   for (const m of ['053_automation_step_a.sql', '054_scribe_front_door.sql',
     '055_collector_step3.sql', '057_enrichment_step4.sql',
     '058_social_drafts_step5.sql', '059_approval_list_step6.sql',
-    '060_open_all_customers_step7.sql']) {
+    '060_open_all_customers_step7.sql', '061_social_metering.sql']) {
     liveDb.exec(fs.readFileSync(path.join(root, 'migrations', m), 'utf8'));
   }
   try {
