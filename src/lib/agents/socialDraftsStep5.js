@@ -5,8 +5,9 @@
 // must both equal '1'. Per-tier daily limits: Starter off, Heavy 10
 // 3/day, Heavy 30 6/day. The house tenant (1) is exempt from tier
 // lookup (its stored plan is the seed default, not a bought tier) and
-// gets the Heavy 30 limit; Michael to confirm. Every other unknown or
-// unlisted plan (pro/influencer/agency) is off until Michael rules.
+// gets the Heavy 30 limit (Michael confirmed Dec 22, 2026). Every other unknown or
+// unlisted plan is off. pro/influencer/agency: Heavy 10 limits
+// (Michael ruled Dec 22, 2026).
 // Wording rule: drafts may state ONLY the proven facts in PROGRAMS
 // below. Manna prices are NOT stated (price_label null) until the
 // pricing package lands: Michael decided customers start at regular
@@ -23,7 +24,8 @@ const A = require('./automationStepA');
 const C = require('./collectorStep3');
 const T = require('./tenantAgentsStep7');
 const HOUSE = 1;
-const TIER_LIMITS = { starter: 0, heavy10: 3, heavy30: 6 };
+// Michael Dec 22, 2026: pro/influencer/agency = Heavy 10 (3/day).
+const TIER_LIMITS = { starter: 0, heavy10: 3, heavy30: 6, pro: 3, influencer: 3, agency: 3 };
 const HOUSE_LIMIT = 6;
 const PLATFORMS = ['youtube', 'instagram', 'tiktok', 'facebook', 'x',
   'linkedin', 'podcast', 'telegram', 'rumble', 'truthsocial'];

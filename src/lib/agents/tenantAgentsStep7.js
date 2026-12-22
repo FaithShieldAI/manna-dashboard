@@ -12,9 +12,10 @@
 // Plan limits (Michael's spec): collection Starter 100/day, Heavy
 // 250/day; social Starter off, Heavy 10 3/day, Heavy 30 6/day; video
 // minute pool Heavy 10 = 10, Heavy 30 = 30 (videoPacks, already
-// tenant-scoped). pro/influencer/agency/unknown: agents off until
-// Michael rules. House tenant 1 exempt (seed plan is not a bought
-// tier) with Heavy 30 limits. Env kill switches still OFF by default
+// tenant-scoped). Michael ruled Dec 22, 2026: pro, influencer, and
+// agency accounts are treated like Heavy 10 (agents on, Heavy 10
+// limits). Unknown plans stay off. House tenant 1: Heavy 30 limits
+// (Michael confirmed Dec 22; seed plan is not a bought tier). Env kill switches still OFF by default
 // and still required on top of the per-customer opt-in.
 const A = require('./automationStepA');
 const HOUSE = 1;
@@ -22,6 +23,10 @@ const LIMITS = {
   starter: { agents: true, collect_per_day: 100, social_per_day: 0, video_minutes: 0 },
   heavy10: { agents: true, collect_per_day: 250, social_per_day: 3, video_minutes: 10 },
   heavy30: { agents: true, collect_per_day: 250, social_per_day: 6, video_minutes: 30 },
+  // Michael Dec 22, 2026: pro/influencer/agency = Heavy 10 limits.
+  pro: { agents: true, collect_per_day: 250, social_per_day: 3, video_minutes: 10 },
+  influencer: { agents: true, collect_per_day: 250, social_per_day: 3, video_minutes: 10 },
+  agency: { agents: true, collect_per_day: 250, social_per_day: 3, video_minutes: 10 },
   house: { agents: true, collect_per_day: 250, social_per_day: 6, video_minutes: null },
 };
 const OFF = { agents: false, collect_per_day: 0, social_per_day: 0, video_minutes: 0 };
@@ -98,7 +103,11 @@ function status(db, t, opts = {}) {
   const lim = limits(plan);
   let minutePool = null;
   try {
-    minutePool = require('../videoPacks').poolState(db, t, plan === 'house' ? 'heavy30' : plan);
+    // Minute pool follows the same mapping: house Heavy 30,
+    // pro/influencer/agency Heavy 10 (Michael Dec 22, 2026).
+    const poolPlan = plan === 'house' ? 'heavy30'
+      : ['pro', 'influencer', 'agency'].includes(plan) ? 'heavy10' : plan;
+    minutePool = require('../videoPacks').poolState(db, t, poolPlan);
   } catch (e) { minutePool = null; } // video tables absent: unknown, not zero
   return {
     tenant_id: t, is_house: t === HOUSE, plan, limits: lim,

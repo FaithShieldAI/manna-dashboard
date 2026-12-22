@@ -17,8 +17,10 @@ function db() {
   }
   d.exec("CREATE TABLE tenants(id INTEGER PRIMARY KEY, plan TEXT)");
   // 2 = Emily-shaped Heavy 30 first customer (test fixture only),
-  // 3 = Heavy 10, 4 = Starter, 5 = pro (off), 6 = Heavy 30 not opted in
-  d.exec("INSERT INTO tenants VALUES(1,'starter'),(2,'heavy30'),(3,'heavy10'),(4,'starter'),(5,'pro'),(6,'heavy30')");
+  // 3 = Heavy 10, 4 = Starter, 5 = pro (Heavy 10 limits, Michael
+  // Dec 22, 2026), 6 = Heavy 30 not opted in, 7 = influencer,
+  // 8 = agency, 9 = unknown plan (off)
+  d.exec("INSERT INTO tenants VALUES(1,'starter'),(2,'heavy30'),(3,'heavy10'),(4,'starter'),(5,'pro'),(6,'heavy30'),(7,'influencer'),(8,'agency'),(9,'mystery')");
   d.exec("CREATE TABLE email_dead_list(email TEXT)");
   d.exec("CREATE TABLE influencers(id INTEGER PRIMARY KEY, tenant_id INTEGER, email TEXT)");
   d.exec(`CREATE TABLE scribe_drafts(id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,14 +55,19 @@ function ready(d, t, cap) {
   return { S, C, E, D, T, L, jobId: p.instruction.id };
 }
 
-test('plan limits: starter collect 100 social off, heavy 250, heavy10 social 3 heavy30 6, pro off', async () => {
+test('plan limits: starter collect 100 social off, heavy 250, heavy10 social 3 heavy30 6, house heavy30', async () => {
   const d = db(); const T = require('../src/lib/agents/tenantAgentsStep7');
   assert.deepEqual(T.limits('starter'), { agents: true, collect_per_day: 100, social_per_day: 0, video_minutes: 0 });
   assert.equal(T.limits('heavy10').collect_per_day, 250);
   assert.equal(T.limits('heavy10').social_per_day, 3);
   assert.equal(T.limits('heavy30').social_per_day, 6);
-  assert.equal(T.limits('pro').agents, false);
   assert.equal(T.limits('unknown').agents, false);
+  assert.equal(T.limits('mystery').agents, false);
+  // house: Heavy 30 limits (Michael confirmed Dec 22, 2026)
+  assert.deepEqual(T.limits('house'),
+    { agents: true, collect_per_day: 250, social_per_day: 6, video_minutes: null });
+  assert.equal(T.status(d, 1).limits.social_per_day, 6);
+  assert.equal(T.status(d, 1).minute_pool.base_minutes, 30);
   // starter collection ceiling is min(own setting 5000, plan 100)
   const s4 = ready(d, 4);
   const g = s4.C.gate(d, 4, ALL_ON, MON);
@@ -74,10 +81,52 @@ test('plan limits: starter collect 100 social off, heavy 250, heavy10 social 3 h
   const soc = await s4.D.runSocial(d, 4, { env: ALL_ON, now: MON,
     draftFn: async () => ({ text: 'FaithShield AI $8.99/mo', usage: null }) });
   assert.equal(soc.reason, 'tier_off');
-  // pro: every lane tier_off
-  const s5 = ready(d, 5);
-  assert.equal(s5.C.gate(d, 5, ALL_ON, MON).reason, 'tier_off');
-  assert.equal(s5.E.gate(d, 5, ALL_ON, MON).reason, 'tier_off');
+  // starter enrichment allowed (Michael confirmed Dec 22, 2026):
+  // opted in with cap + first-run OK, the enrich gate passes plan
+  assert.equal(s4.E.gate(d, 4, ALL_ON, MON).ok, true);
+});
+
+// Michael Dec 22, 2026: pro, influencer, agency = Heavy 10 limits,
+// agents on with opt-in, own cap and first-run OKs unchanged.
+for (const [tid, plan] of [[5, 'pro'], [7, 'influencer'], [8, 'agency']]) {
+  test(plan + ' plan: Heavy 10 limits, agents on with opt-in', async () => {
+    const d = db(); const T = require('../src/lib/agents/tenantAgentsStep7');
+    const D = require('../src/lib/agents/socialDraftsStep5');
+    assert.deepEqual(T.limits(plan), T.limits('heavy10'));
+    assert.deepEqual(T.limits(plan),
+      { agents: true, collect_per_day: 250, social_per_day: 3, video_minutes: 10 });
+    assert.equal(D.tierLimit(plan), 3);
+    // opt-in defaults OFF: lanes refuse until the customer turns on
+    const s = ready(d, tid); T.setEnabled(d, tid, false, 'owner');
+    assert.equal(T.status(d, tid).agents_enabled, false);
+    assert.equal(s.C.gate(d, tid, ALL_ON, MON).reason, 'agents_not_enabled');
+    assert.equal(s.E.gate(d, tid, ALL_ON, MON).reason, 'agents_not_enabled');
+    // opted in (ready() set cap + first-run OKs): every lane passes,
+    // collection ceiling is Heavy 250, minute pool base is 10
+    T.setEnabled(d, tid, true, 'owner');
+    const g = s.C.gate(d, tid, ALL_ON, MON);
+    assert.equal(g.ok, true); assert.equal(g.settings.daily_ceiling, 250);
+    assert.equal(s.E.gate(d, tid, ALL_ON, MON).ok, true);
+    const st = T.status(d, tid);
+    assert.equal(st.plan, plan);
+    assert.equal(st.minute_pool.base_minutes, 10);
+    const soc = await s.D.runSocial(d, tid, { env: ALL_ON, now: MON,
+      draftFn: async () => ({ text: 'FaithShield AI $8.99/mo', usage: null }) });
+    assert.equal(soc.ran, true); assert.equal(soc.drafted, 3); // Heavy 10 cap, prefs asked 6/day
+    // kill switches OFF still stop the lane cold
+    assert.equal(s.C.gate(d, tid, {}, MON).reason, 'kill_switch_off');
+  });
+}
+
+test('unknown plan stays off on every lane', async () => {
+  const d = db(); const T = require('../src/lib/agents/tenantAgentsStep7');
+  const s9 = ready(d, 9);
+  assert.equal(T.limits('mystery').agents, false);
+  assert.equal(s9.C.gate(d, 9, ALL_ON, MON).reason, 'tier_off');
+  assert.equal(s9.E.gate(d, 9, ALL_ON, MON).reason, 'tier_off');
+  const soc = await s9.D.runSocial(d, 9, { env: ALL_ON, now: MON,
+    draftFn: async () => ({ text: 'x', usage: null }) });
+  assert.equal(soc.reason, 'tier_off');
 });
 
 test('per-customer opt-in, cap, and first-run OKs: house OK satisfies nobody else', async () => {

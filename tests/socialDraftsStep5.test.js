@@ -14,7 +14,7 @@ function db() {
     d.exec(fs.readFileSync(path.join(root, 'migrations', m), 'utf8'));
   }
   d.exec("CREATE TABLE tenants(id INTEGER PRIMARY KEY, plan TEXT)");
-  d.exec("INSERT INTO tenants VALUES(1,'starter'),(2,'heavy10'),(3,'heavy30'),(4,'starter'),(5,'pro')");
+  d.exec("INSERT INTO tenants VALUES(1,'starter'),(2,'heavy10'),(3,'heavy30'),(4,'starter'),(5,'pro'),(6,'mystery')");
   return d;
 }
 const ON = { MANNA_AUTOMATION: '1', MANNA_AUTO_SOCIAL: '1' };
@@ -44,8 +44,12 @@ test('gates: switches, tier, cap, separate first-run OK, program, platforms, tim
   }
   ready(d, 4); // starter: social off
   assert.equal((await D.runSocial(d, 4, { env: ON, now: MON, draftFn: fn })).reason, 'tier_off');
-  ready(d, 5); // pro: unlisted, off until Michael rules
-  assert.equal((await D.runSocial(d, 5, { env: ON, now: MON, draftFn: fn })).reason, 'tier_off');
+  ready(d, 6); // unknown plan: off
+  assert.equal((await D.runSocial(d, 6, { env: ON, now: MON, draftFn: fn })).reason, 'tier_off');
+  // pro: Heavy 10 limits (Michael Dec 22, 2026), tier limit 3/day
+  assert.equal(D.tierLimit('pro'), 3);
+  assert.equal(D.tierLimit('influencer'), 3);
+  assert.equal(D.tierLimit('agency'), 3);
   C.updateSettings(d, 2, { ai_spend_cap_cents: '' }); // empty = do not run
   assert.equal((await D.runSocial(d, 2, { env: ON, now: MON, draftFn: fn })).reason, 'spend_cap_not_set');
   C.updateSettings(d, 2, { ai_spend_cap_cents: 500 });
