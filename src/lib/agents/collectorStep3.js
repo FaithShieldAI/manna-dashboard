@@ -5,7 +5,8 @@
 // addresses live only in automation_pool_contacts, never in audit detail.
 const A = require('./automationStepA');
 const T = require('./tenantAgentsStep7');
-const BATCH = 25; // per instruction per day, under the daily ceiling
+const BATCH = 25; // found per instruction per day, under the daily ceiling
+const MAX_ATTEMPTS = 3; // zero/error attempts per job per day, hourly tick spacing
 const ROLE = /^(info|contact|hello|admin|support|office|team|mail|enquiries|inquiries)@/i;
 const FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -171,18 +172,22 @@ async function runDailyInner(db, t, opts = {}) {
   const summary = { ran: true, day, jobs: 0, found: 0, vetted: 0, gated: {}, not_wired: [], tokens_in: 0, tokens_out: 0, ai_cost_cents: 0, unmetered_runs: 0 };
   for (const row of jobs) {
     if (remaining <= 0) break;
-    const already = db.prepare('SELECT 1 FROM automation_collect_runs WHERE tenant_id=? AND instruction_id=? AND run_day=?').get(t, row.id, day);
-    if (already) continue; // once per job per day, restart-safe
+    const prior = db.prepare('SELECT COUNT(*) attempts, COALESCE(SUM(found),0) found FROM automation_collect_runs WHERE tenant_id=? AND instruction_id=? AND run_day=?').get(t, row.id, day);
+    if (prior.found > 0) continue; // nonzero run ends the job's day
+    if (prior.attempts >= MAX_ATTEMPTS) continue; // zero/error retry bound
     const job = JSON.parse(row.job_json);
     // Contact type is stated per job via Scribe; all four allowed.
     // A job that never stated one collects nothing.
     if (!['public_email','business_email','contact_form','handle_only'].includes(job.contact_type)) {
       audit(db, t, 'collect_skipped', 'job_contact_type_not_stated'); continue;
     }
-    const limit = Math.min(BATCH, remaining);
+    const limit = Math.min(BATCH - prior.found, remaining);
     let out;
     try { out = await sourceFn(job, limit, knownEmails(db, t)); }
-    catch (e) { audit(db, t, 'collect_source_failed', 'instruction_' + row.id); continue; }
+    catch (e) {
+      try { db.prepare("INSERT INTO automation_collect_runs(tenant_id,instruction_id,run_day,found,vetted,outcome) VALUES(?,?,?,0,0,'error')").run(t, row.id, day); } catch (e2) {}
+      audit(db, t, 'collect_source_failed', 'instruction_' + row.id); summary.jobs += 1; continue;
+    }
     const emails = (out.emails || []).slice(0, limit);
     // Only public_email / business_email jobs pool addresses. A
     // handle_only or contact_form job must NOT store emails: any the
@@ -195,18 +200,20 @@ async function runDailyInner(db, t, opts = {}) {
     // leaves nothing half-written.
     try {
       db.exec('BEGIN IMMEDIATE');
-      const pool = db.prepare('INSERT INTO automation_pool_items(tenant_id,instruction_id,found,vetted,gated_json,sample_masked) VALUES(?,?,?,?,?,?)')
-        .run(t, row.id, emails.length, v.vetted, JSON.stringify(v.gated),
-          JSON.stringify(v.rows.slice(0, 5).map(r => mask(r.email))));
-      for (const r of v.rows) {
-        db.prepare('INSERT INTO automation_pool_contacts(tenant_id,pool_item_id,email,vetted,gated_reason) VALUES(?,?,?,?,?)')
-          .run(t, pool.lastInsertRowid, r.email, r.vetted, r.gated_reason);
+      if (emails.length > 0) { // zero-found: no empty pool approval item
+        const pool = db.prepare('INSERT INTO automation_pool_items(tenant_id,instruction_id,found,vetted,gated_json,sample_masked) VALUES(?,?,?,?,?,?)')
+          .run(t, row.id, emails.length, v.vetted, JSON.stringify(v.gated),
+            JSON.stringify(v.rows.slice(0, 5).map(r => mask(r.email))));
+        for (const r of v.rows) {
+          db.prepare('INSERT INTO automation_pool_contacts(tenant_id,pool_item_id,email,vetted,gated_reason) VALUES(?,?,?,?,?)')
+            .run(t, pool.lastInsertRowid, r.email, r.vetted, r.gated_reason);
+        }
       }
-      db.prepare('INSERT INTO automation_collect_runs(tenant_id,instruction_id,run_day,found,vetted,tokens_in,tokens_out,ai_model,ai_cost_cents,metered) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO automation_collect_runs(tenant_id,instruction_id,run_day,found,vetted,tokens_in,tokens_out,ai_model,ai_cost_cents,metered,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
         .run(t, row.id, day, emails.length, v.vetted,
           u ? (u.tokens_in | 0) : 0, u ? (u.tokens_out | 0) : 0,
           u ? String(u.ai_model || 'unknown').slice(0, 80) : null,
-          u ? (u.ai_cost_cents | 0) : 0, u && u.metered ? 1 : 0);
+          u ? (u.ai_cost_cents | 0) : 0, u && u.metered ? 1 : 0, emails.length ? 'found' : 'zero');
       db.exec('COMMIT');
     } catch (e) {
       try { db.exec('ROLLBACK'); } catch (e2) {}
@@ -241,12 +248,15 @@ function status(db, t, env = process.env, now = new Date()) {
   return {
     switches: A.switches(env), gate: gate(db, t, env, now), plan: T.planFor(db, t), limits: T.limits(T.planFor(db, t)), agents_enabled: T.agentsEnabled(db, t),
     settings: { daily_ceiling: s.daily_ceiling, ai_spend_cap_cents: s.ai_spend_cap_cents,
-      weekdays_only: !!s.weekdays_only, contact_type: s.contact_type,
+      weekdays_only: !!s.weekdays_only,
       first_run_ok: !!s.first_run_ok_at },
     confirmed_jobs: confirmedJobs(db, t).length,
+    job_contact_types: [...new Set(confirmedJobs(db, t).map(r => { try { return JSON.parse(r.job_json).contact_type || 'not_stated'; } catch (e) { return 'not_stated'; } }))],
+    runs_today: db.prepare('SELECT COUNT(*) n FROM automation_collect_runs WHERE tenant_id=? AND run_day=?').get(t, pacificDay(now).day).n,
+    last_run_at: (db.prepare('SELECT MAX(created_at) m FROM automation_collect_runs WHERE tenant_id=?').get(t) || {}).m || null,
     today_found: todayCount(db, t, pacificDay(now).day),
     today_metering: db.prepare('SELECT COALESCE(SUM(tokens_in),0) tokens_in,COALESCE(SUM(tokens_out),0) tokens_out,COALESCE(SUM(ai_cost_cents),0) ai_cost_cents,COALESCE(SUM(CASE WHEN metered=0 THEN 1 ELSE 0 END),0) unmetered_runs FROM automation_collect_runs WHERE tenant_id=? AND run_day=?').get(t, pacificDay(now).day),
     sources_wired: ['youtube'], sources_not_wired: ['instagram', 'tiktok', 'facebook', 'x', 'linkedin', 'podcast'],
   };
 }
-module.exports = { gate, runDaily, updateSettings, firstRunOk, status, vet, mask, startCollectorTimer, knownEmails, pacificDay, BATCH };
+module.exports = { gate, runDaily, updateSettings, firstRunOk, status, vet, mask, startCollectorTimer, knownEmails, pacificDay, BATCH, MAX_ATTEMPTS };
