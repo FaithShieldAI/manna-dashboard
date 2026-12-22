@@ -1,7 +1,7 @@
 'use strict';
 // Mount inside agents router AFTER its gates: router.use(houseOnly); router.use(requireRole('admin')); then router.use('/automation',require('./automationStepA'));
 // Defense in depth: this router re-checks house tenant itself, so a non-house admin gets 403 even if mounted wrong.
-const express=require('express');const{db}=require('../db');const A=require('../lib/agents/automationStepA');const S=require('../lib/agents/scribeFrontDoor');const C=require('../lib/agents/collectorStep3');const E=require('../lib/agents/enrichmentStep4');const D=require('../lib/agents/socialDraftsStep5');const HOUSE=1;
+const express=require('express');const{db}=require('../db');const A=require('../lib/agents/automationStepA');const S=require('../lib/agents/scribeFrontDoor');const C=require('../lib/agents/collectorStep3');const E=require('../lib/agents/enrichmentStep4');const D=require('../lib/agents/socialDraftsStep5');const L=require('../lib/agents/approvalListStep6');const HOUSE=1;
 const r=express.Router();r.use(A.houseOnly(HOUSE));
 r.get('/',(req,res)=>res.json({ok:true,...A.list(db,HOUSE)}));
 r.post('/instructions',(req,res)=>{try{res.status(201).json({ok:true,instruction:A.addInstruction(db,HOUSE,(req.body||{}).words)});}catch(e){res.status(400).json({ok:false,error:e.code||'bad'});}});
@@ -22,6 +22,9 @@ r.put('/social/program',(req,res)=>{try{res.json({ok:true,preferences:D.saveProg
 r.post('/social/first-run-ok',(req,res)=>res.json({ok:true,settings:D.firstRunOk(db,HOUSE,(req.body||{}).by)}));
 r.post('/social/run',async(req,res)=>{try{const x=await D.runSocial(db,HOUSE);res.status(x.ran?200:409).json({ok:x.ran,...x});}catch(e){res.status(500).json({ok:false,error:'social_failed'});}});
 r.get('/social/drafts',(req,res)=>res.json({ok:true,drafts:D.listDrafts(db,HOUSE,req.query.status)}));
+r.get('/approval/list',(req,res)=>res.json({ok:true,...L.list(db,HOUSE,new Date(),{viewer:req.user?{role:req.user.role,tenant_id:req.user.tenant_id}:null})}));
+r.post('/approval/:kind/:id/:action',(req,res)=>{const x=L.decide(db,HOUSE,req.params.kind,+req.params.id,req.params.action,{source:(req.body||{}).source,by:(req.body||{}).by});res.status(x.ok?200:(x.error==='not_found'?404:409)).json(x);});
+r.put('/approval/:kind/:id',(req,res)=>{const b=req.body||{};const x=L.edit(db,HOUSE,req.params.kind,+req.params.id,{body:b.body,title:b.title},{source:b.source});res.status(x.ok?200:(x.error==='not_found'?404:409)).json(x);});
 try{C.startCollectorTimer(db,HOUSE);}catch(e){}
 try{E.startEnrichTimer(db,HOUSE);}catch(e){}
 try{D.startSocialTimer(db,HOUSE);}catch(e){}
