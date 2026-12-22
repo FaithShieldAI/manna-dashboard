@@ -16,6 +16,7 @@ const dns = require('node:dns');
 const net = require('node:net');
 const A = require('./automationStepA');
 const C = require('./collectorStep3');
+const T = require('./tenantAgentsStep7');
 const { enrichSite } = require('../collectors/aisearch');
 const { sleep } = require('../collectors/common');
 const BATCH = 25; // per job per day, under the daily ceiling
@@ -35,9 +36,11 @@ const FREEMAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com',
 // refuse if ANY answer is private/loopback/link-local/reserved,
 // manual redirects only, max 3 hops, http/https and ports 80/443
 // only, no URL credentials. Blocked counts gated skipped_unsafe_host.
-// Honest limit: resolve-then-fetch by name leaves a DNS-rebinding
-// window between check and connect; pinning the checked IP with
-// Host/TLS SNI is a later hardening step, not claimed here.
+// Step 7 hardening: the checked IP is PINNED for the connect (custom
+// lookup returning only the checked address, Host header + TLS SNI
+// set to the real hostname), closing the DNS-rebinding window
+// between check and connect. The opts.fetch test seam bypasses
+// pinning by design; production passes no fetch, so it pins.
 const BLOCKED_SUFFIXES = ['.internal', '.local', '.localdomain', '.localhost'];
 const MAX_REDIRECTS = 3;
 function isBlockedIp(ip) {
@@ -107,7 +110,58 @@ async function checkUrlSafe(urlStr, lookup) {
     .map(a => (a && typeof a === 'object' ? a.address : a)).filter(Boolean);
   if (!list.length) return { ok: false, notFound: true };
   if (list.some(isBlockedIp)) return { ok: false, unsafe: true }; // ANY bad answer refuses
-  return { ok: true };
+  return { ok: true, addresses: list };
+}
+// Pinned transport: connect ONLY to a checked address. The lookup
+// callback ignores the name and returns the pinned IP, so a DNS
+// answer that changes after the check (rebinding) is never used.
+// Host header and TLS servername stay the real hostname, so virtual
+// hosting and certificate validation work as normal.
+function pinnedOptions(urlStr, init, addresses) {
+  const u = new URL(urlStr);
+  const ip = addresses[0];
+  const family = net.isIP(ip);
+  return {
+    protocol: u.protocol, hostname: u.hostname,
+    port: u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80),
+    path: u.pathname + u.search, method: 'GET',
+    headers: { ...(init.headers || {}), Host: u.host },
+    ...(u.protocol === 'https:' ? { servername: u.hostname } : {}),
+    signal: init.signal,
+    lookup: (host, options, cb) => {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      if (options && options.all) return cb(null, [{ address: ip, family }]);
+      return cb(null, ip, family);
+    },
+  };
+}
+function pinnedRequest(urlStr, init, addresses) {
+  const http = require('node:http'); const https = require('node:https');
+  const opts = pinnedOptions(urlStr, init || {}, addresses);
+  const lib = opts.protocol === 'https:' ? https : http;
+  // Explicit agent: an env-proxy (NODE_USE_ENV_PROXY) must never
+  // re-resolve the name for us, or pinning is defeated.
+  opts.agent = new lib.Agent();
+  return new Promise((resolve, reject) => {
+    const req = lib.request(opts, res => {
+      const chunks = []; let bytes = 0;
+      res.on('data', c => {
+        bytes += c.length;
+        if (bytes > 2 * 1024 * 1024) { req.destroy(new Error('body_too_large')); return; }
+        chunks.push(c);
+      });
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300,
+          status: res.statusCode,
+          headers: { get: n => res.headers[String(n).toLowerCase()] || null },
+          arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) });
+      });
+    });
+    req.setTimeout(15000, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end();
+  });
 }
 function blockedResponse() {
   return { ok: false, status: 0, headers: { get: () => null },
@@ -138,7 +192,9 @@ function makeSafeFetch(opts = {}, stats = {}) {
       }
       let res;
       try {
-        res = await underlying(current, { ...init, redirect: 'manual' });
+        res = opts.fetch
+          ? await underlying(current, { ...init, redirect: 'manual' })
+          : await (opts.pinnedRequest || pinnedRequest)(current, init, verdict.addresses);
       } catch (e) {
         stats.transient = (stats.transient || 0) + 1; // network/timeout/abort
         return blockedResponse();
@@ -176,9 +232,11 @@ function firstRunOk(db, t, by) {
 // Spend cap: the same user dollar cap as collection; empty/null = do
 // not run, never unlimited (enrichment itself is $0 AI, but the cap
 // must still be set, and metered spend today must be under it).
-function gate(db, t, env = process.env, now = new Date()) {
+function gate(db, t, env = process.env, now = new Date(), opts = {}) {
   const sw = A.switches(env);
   if (!sw.master || !sw.enrich) return { ok: false, reason: 'kill_switch_off' };
+  const tg = T.gateTenant(db, t, opts); // Step 7: plan + per-customer opt-in
+  if (!tg.ok) return { ok: false, reason: tg.reason, plan: tg.plan };
   const s = settings(db, t);
   if (!A.spendCapAllowsRun(s)) return { ok: false, reason: 'spend_cap_not_set' };
   if (!s.enrich_first_run_ok_at) return { ok: false, reason: 'first_run_waiting_michael_ok' };
@@ -259,7 +317,7 @@ async function runInner(db, t, opts = {}) {
   const env = opts.env || process.env;
   const now = opts.now || new Date();
   const day = C.pacificDay(now).day;
-  const g = gate(db, t, env, now);
+  const g = gate(db, t, env, now, opts);
   if (!g.ok) { audit(db, t, 'enrich_skipped', g.reason); return { ran: false, reason: g.reason, attempted: 0 }; }
   const jobs = confirmedJobs(db, t);
   if (!jobs.length) { audit(db, t, 'enrich_skipped', 'no_confirmed_jobs'); return { ran: false, reason: 'no_confirmed_jobs', attempted: 0 }; }
@@ -405,4 +463,4 @@ function status(db, t, env = process.env, now = new Date()) {
   };
 }
 module.exports = { gate, runEnrichment, firstRunOk, status, startEnrichTimer, eligible, FREEMAIL, BATCH,
-  _test: { unsafeHost, isBlockedIp, checkUrlSafe, makeSafeFetch, defaultEnrich, MAX_REDIRECTS } };
+  _test: { unsafeHost, isBlockedIp, checkUrlSafe, makeSafeFetch, defaultEnrich, MAX_REDIRECTS, pinnedOptions, pinnedRequest } };

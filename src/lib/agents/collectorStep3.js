@@ -4,6 +4,7 @@
 // must pass before any source is touched. Counts only in logs/reports:
 // addresses live only in automation_pool_contacts, never in audit detail.
 const A = require('./automationStepA');
+const T = require('./tenantAgentsStep7');
 const BATCH = 25; // per instruction per day, under the daily ceiling
 const ROLE = /^(info|contact|hello|admin|support|office|team|mail|enquiries|inquiries)@/i;
 const FORMAT = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -60,14 +61,19 @@ function pacificDay(now = new Date()) {
     weekend: parts.weekday === 'Sat' || parts.weekday === 'Sun' };
 }
 // Gate check, in order. Returns {ok} or {ok:false, reason}. Pure/read-only.
-function gate(db, t, env = process.env, now = new Date()) {
+function gate(db, t, env = process.env, now = new Date(), opts = {}) {
   const sw = A.switches(env);
   if (!sw.master || !sw.collect) return { ok: false, reason: 'kill_switch_off' };
+  const tg = T.gateTenant(db, t, opts); // Step 7: plan + per-customer opt-in
+  if (!tg.ok) return { ok: false, reason: tg.reason, plan: tg.plan };
   const s = settings(db, t);
   if (!A.spendCapAllowsRun(s)) return { ok: false, reason: 'spend_cap_not_set' }; // null = do not run, never unlimited
   if (!s.first_run_ok_at) return { ok: false, reason: 'first_run_waiting_michael_ok' };
   if (s.weekdays_only && pacificDay(now).weekend) return { ok: false, reason: 'weekend_weekdays_only' };
-  return { ok: true, settings: s };
+  // Step 7 plan ceiling: Starter 100/day, Heavy 250/day, whichever is
+  // lower against the customer's own daily_ceiling setting.
+  const effective = { ...s, daily_ceiling: Math.min(s.daily_ceiling, tg.limits.collect_per_day) };
+  return { ok: true, settings: effective, plan: tg.plan, limits: tg.limits };
 }
 function confirmedJobs(db, t) {
   return db.prepare("SELECT * FROM automation_instructions WHERE tenant_id=? AND status='active' AND confirmed_at IS NOT NULL AND job_json IS NOT NULL ORDER BY id").all(t);
@@ -151,7 +157,7 @@ async function runDailyInner(db, t, opts = {}) {
   const env = opts.env || process.env;
   const now = opts.now || new Date();
   const day = pacificDay(now).day;
-  const g = gate(db, t, env, now);
+  const g = gate(db, t, env, now, opts);
   if (!g.ok) { audit(db, t, 'collect_skipped', g.reason); return { ran: false, reason: g.reason, found: 0 }; }
   const jobs = confirmedJobs(db, t);
   if (!jobs.length) { audit(db, t, 'collect_skipped', 'no_confirmed_jobs'); return { ran: false, reason: 'no_confirmed_jobs', found: 0 }; }
@@ -233,7 +239,7 @@ function startCollectorTimer(db, t, opts = {}) {
 function status(db, t, env = process.env, now = new Date()) {
   const s = settings(db, t);
   return {
-    switches: A.switches(env), gate: gate(db, t, env, now),
+    switches: A.switches(env), gate: gate(db, t, env, now), plan: T.planFor(db, t), limits: T.limits(T.planFor(db, t)), agents_enabled: T.agentsEnabled(db, t),
     settings: { daily_ceiling: s.daily_ceiling, ai_spend_cap_cents: s.ai_spend_cap_cents,
       weekdays_only: !!s.weekdays_only, contact_type: s.contact_type,
       first_run_ok: !!s.first_run_ok_at },

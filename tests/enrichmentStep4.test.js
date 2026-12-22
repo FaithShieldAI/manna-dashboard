@@ -222,7 +222,8 @@ test('real CSRF middleware + real router on enrich routes; every added button wi
     assert.match(st.method, /no model/);
     r = await fetch(base + '/api/agents/automation/enrich/run',
       { method: 'POST', headers: { ...SCREEN, 'x-test-tenant': '2' }, body: '{}' });
-    assert.equal(r.status, 403); assert.equal((await r.json()).error, 'house_only');
+    // Step 7: customer tenant serves itself; switches OFF still stop it.
+    assert.equal(r.status, 409); assert.equal((await r.json()).reason, 'kill_switch_off');
   } finally { srv.close(); }
   const s = fs.readFileSync(path.join(root, 'public/js/decisions-screen.js'), 'utf8');
   assert.ok(!s.includes('confirm('));

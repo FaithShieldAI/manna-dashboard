@@ -21,6 +21,7 @@
 // 'f r e e', 'get-rich', 'No. 1' and 'example.com' cannot slip past.
 const A = require('./automationStepA');
 const C = require('./collectorStep3');
+const T = require('./tenantAgentsStep7');
 const HOUSE = 1;
 const TIER_LIMITS = { starter: 0, heavy10: 3, heavy30: 6 };
 const HOUSE_LIMIT = 6;
@@ -128,8 +129,10 @@ function pacificMinutes(now) {
 function gate(db, t, env = process.env, now = new Date(), opts = {}) {
   const sw = A.switches(env);
   if (!sw.master || !sw.social) return { ok: false, reason: 'kill_switch_off' };
-  const plan = planFor(db, t, opts);
-  const limit = tierLimit(plan);
+  const tg = T.gateTenant(db, t, opts); // Step 7: plan + per-customer opt-in
+  if (!tg.ok) return { ok: false, reason: tg.reason, plan: tg.plan };
+  const plan = tg.plan;
+  const limit = tg.limits.social_per_day;
   if (!limit) return { ok: false, reason: 'tier_off', plan };
   const s = settings(db, t);
   if (!A.spendCapAllowsRun(s)) return { ok: false, reason: 'spend_cap_not_set', plan };

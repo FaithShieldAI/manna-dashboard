@@ -10,7 +10,7 @@ function db() {
   const d = new DatabaseSync(':memory:');
   for (const m of ['053_automation_step_a.sql', '054_scribe_front_door.sql',
     '055_collector_step3.sql', '057_enrichment_step4.sql',
-    '058_social_drafts_step5.sql']) {
+    '058_social_drafts_step5.sql', '060_open_all_customers_step7.sql']) {
     d.exec(fs.readFileSync(path.join(root, 'migrations', m), 'utf8'));
   }
   d.exec("CREATE TABLE tenants(id INTEGER PRIMARY KEY, plan TEXT)");
@@ -28,6 +28,8 @@ function ready(d, tenant) {
   D.saveProgram(d, tenant, 'faithshield_ai');
   C.updateSettings(d, tenant, { ai_spend_cap_cents: 500 });
   D.firstRunOk(d, tenant, 'michael');
+  // Step 7: customer tenants must opt in (house exempt)
+  require('../src/lib/agents/tenantAgentsStep7').setEnabled(d, tenant, true, 'owner');
   return { S, C, D };
 }
 const goodDraft = async () => ({ text: 'FaithShield AI is $8.99/mo. A quiet place to pray and read.',
@@ -313,7 +315,7 @@ test('real CSRF middleware + real router on social routes; buttons wired, no con
   const { csrfCheck } = require('../src/middleware/csrf');
   const { db: liveDb } = require('../src/db');
   for (const m of ['053_automation_step_a.sql', '054_scribe_front_door.sql',
-    '055_collector_step3.sql', '057_enrichment_step4.sql', '058_social_drafts_step5.sql']) {
+    '055_collector_step3.sql', '057_enrichment_step4.sql', '058_social_drafts_step5.sql', '060_open_all_customers_step7.sql']) {
     liveDb.exec(fs.readFileSync(path.join(root, 'migrations', m), 'utf8'));
   }
   const app = express(); app.use(express.json());
@@ -337,7 +339,8 @@ test('real CSRF middleware + real router on social routes; buttons wired, no con
     assert.equal(st.note, 'Drafts only. Nothing posts.');
     r = await fetch(base + '/api/agents/automation/social/run',
       { method: 'POST', headers: { ...SCREEN, 'x-test-tenant': '2' }, body: '{}' });
-    assert.equal(r.status, 403); assert.equal((await r.json()).error, 'house_only');
+    // Step 7: customer tenant serves itself; switches OFF still stop it.
+    assert.equal(r.status, 409); assert.equal((await r.json()).reason, 'kill_switch_off');
   } finally { srv.close(); }
   const s = fs.readFileSync(path.join(root, 'public/js/decisions-screen.js'), 'utf8');
   assert.ok(!s.includes('confirm('));

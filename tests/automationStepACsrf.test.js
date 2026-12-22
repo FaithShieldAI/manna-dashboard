@@ -81,7 +81,11 @@ test('Approve/Discard reach the OFF gate (not CSRF) with screen headers, kill sw
   assert.equal(db.prepare('SELECT status FROM automation_pool_items WHERE id=?').get(p.lastInsertRowid).status, 'pooled');
 });
 
-test('non-house tenant still 403 house_only with screen headers', async () => {
-  const r = await call('POST', '/api/agents/automation/instructions', SCREEN, { words: 'x' }, 2);
-  assert.equal(r.status, 403); assert.equal(r.json.error, 'house_only');
+test('Step 7: non-house tenant serves its OWN tenant, never house rows', async () => {
+  const r = await call('POST', '/api/agents/automation/instructions', SCREEN, { words: 'tenant two words' }, 2);
+  assert.equal(r.status, 201); assert.equal(r.json.instruction.tenant_id, 2);
+  const lr = await fetch(base + '/api/agents/automation', { headers: { 'x-test-tenant': '2' } });
+  const list = { status: lr.status, json: await lr.json() };
+  assert.ok(list.json.instructions.every(i => i.tenant_id === 2));
+  assert.ok(!JSON.stringify(list.json.instructions).includes('pool x'));
 });

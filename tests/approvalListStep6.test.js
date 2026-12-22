@@ -193,7 +193,8 @@ test('real CSRF middleware + real router on approval routes; buttons wired, no c
     assert.equal((await r.json()).error, 'automation_off');
     r = await fetch(base + '/api/agents/automation/approval/list',
       { headers: { 'x-test-tenant': '2' } });
-    assert.equal(r.status, 403); assert.equal((await r.json()).error, 'house_only');
+    // Step 7: customer tenant gets its OWN list (empty here), not house rows.
+    assert.equal(r.status, 200); assert.equal((await r.json()).counts.total, 0);
   } finally { srv.close(); }
   const s = fs.readFileSync(path.join(root, 'public/js/decisions-screen.js'), 'utf8');
   assert.ok(!s.includes('confirm('));

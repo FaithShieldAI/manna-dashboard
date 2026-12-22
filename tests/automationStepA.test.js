@@ -26,7 +26,7 @@ test('screen wires pause/remove and shows OFF message, no silent reload',()=>{co
  assert.match(src,/data-remove/);assert.match(src,/status:'removed'/);
  assert.match(src,/Automation is OFF, nothing executed\./);
  assert.match(src,/dec-msg/);});
-test('agents.js gate order: houseOnly before admin, mount after both',()=>{const src=fs.readFileSync(path.join(__dirname,'../src/routes/agents.js'),'utf8');
- const h=src.indexOf('router.use(houseOnly);'),a=src.indexOf("router.use(requireRole('admin'));"),m=src.indexOf("router.use('/automation'");
- assert.ok(h>-1&&a>h&&m>a,'house gate, then admin, then automation mount');
+test('agents.js gate order Step 7: automation (admin) before houseOnly, rest house-only',()=>{const src=fs.readFileSync(path.join(__dirname,'../src/routes/agents.js'),'utf8');
+ const h=src.indexOf('router.use(houseOnly);'),m=src.indexOf("router.use('/automation', requireRole('admin')");
+ assert.ok(m>-1&&h>m,'automation mount with admin gate, then house gate for the rest');
  assert.match(src,/req\.tenant\.id !== agents\.HOUSE_TENANT_ID/);});
