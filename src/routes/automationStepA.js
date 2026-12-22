@@ -1,7 +1,7 @@
 'use strict';
 // Mount inside agents router AFTER its gates: router.use(houseOnly); router.use(requireRole('admin')); then router.use('/automation',require('./automationStepA'));
 // Defense in depth: this router re-checks house tenant itself, so a non-house admin gets 403 even if mounted wrong.
-const express=require('express');const{db}=require('../db');const A=require('../lib/agents/automationStepA');const S=require('../lib/agents/scribeFrontDoor');const C=require('../lib/agents/collectorStep3');const E=require('../lib/agents/enrichmentStep4');const HOUSE=1;
+const express=require('express');const{db}=require('../db');const A=require('../lib/agents/automationStepA');const S=require('../lib/agents/scribeFrontDoor');const C=require('../lib/agents/collectorStep3');const E=require('../lib/agents/enrichmentStep4');const D=require('../lib/agents/socialDraftsStep5');const HOUSE=1;
 const r=express.Router();r.use(A.houseOnly(HOUSE));
 r.get('/',(req,res)=>res.json({ok:true,...A.list(db,HOUSE)}));
 r.post('/instructions',(req,res)=>{try{res.status(201).json({ok:true,instruction:A.addInstruction(db,HOUSE,(req.body||{}).words)});}catch(e){res.status(400).json({ok:false,error:e.code||'bad'});}});
@@ -17,6 +17,12 @@ r.post('/collect/first-run-ok',(req,res)=>res.json({ok:true,settings:C.firstRunO
 r.get('/enrich/status',(req,res)=>res.json({ok:true,...E.status(db,HOUSE)}));
 r.post('/enrich/first-run-ok',(req,res)=>res.json({ok:true,settings:E.firstRunOk(db,HOUSE,(req.body||{}).by)}));
 r.post('/enrich/run',async(req,res)=>{try{const x=await E.runEnrichment(db,HOUSE);res.status(x.ran?200:409).json({ok:x.ran,...x});}catch(e){res.status(500).json({ok:false,error:'enrich_failed'});}});
+r.get('/social/status',(req,res)=>res.json({ok:true,...D.status(db,HOUSE)}));
+r.put('/social/program',(req,res)=>{try{res.json({ok:true,preferences:D.saveProgram(db,HOUSE,(req.body||{}).program)});}catch(e){res.status(400).json({ok:false,error:e.code||'bad'});}});
+r.post('/social/first-run-ok',(req,res)=>res.json({ok:true,settings:D.firstRunOk(db,HOUSE,(req.body||{}).by)}));
+r.post('/social/run',async(req,res)=>{try{const x=await D.runSocial(db,HOUSE);res.status(x.ran?200:409).json({ok:x.ran,...x});}catch(e){res.status(500).json({ok:false,error:'social_failed'});}});
+r.get('/social/drafts',(req,res)=>res.json({ok:true,drafts:D.listDrafts(db,HOUSE,req.query.status)}));
 try{C.startCollectorTimer(db,HOUSE);}catch(e){}
 try{E.startEnrichTimer(db,HOUSE);}catch(e){}
+try{D.startSocialTimer(db,HOUSE);}catch(e){}
 module.exports=r;
